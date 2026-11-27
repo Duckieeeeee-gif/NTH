@@ -207,6 +207,16 @@ class DBWrapper:
             write_timeout=30,
         )
 
+    def _ensure_mysql_conn(self):
+        try:
+            self._conn.ping(reconnect=False)
+        except Exception:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            self._conn = self._connect_mysql()
+
     def execute(self, sql: str, params=()):
         if not self.is_mysql:
             return self._conn.execute(sql, params)
@@ -215,7 +225,7 @@ class DBWrapper:
         converted_sql = _qmark_to_pymysql(sql, has_params=bool(param_tuple))
         for attempt in range(2):
             try:
-                self._conn.ping(reconnect=True)
+                self._ensure_mysql_conn()
                 with self._conn.cursor() as cur:
                     cur.execute(converted_sql, param_tuple)
                     if cur.description:
@@ -224,8 +234,11 @@ class DBWrapper:
                     else:
                         rows = []
                     return _CursorResult(rows=rows, lastrowid=cur.lastrowid, rowcount=cur.rowcount)
-            except pymysql.err.OperationalError as e:
-                if attempt == 0 and e.args and e.args[0] in (2006, 2013, 2055, 4031):
+            except (pymysql.err.OperationalError, pymysql.err.InterfaceError) as e:
+                if attempt == 0 and (
+                    isinstance(e, pymysql.err.InterfaceError)
+                    or (e.args and e.args[0] in (2006, 2013, 2055, 4031))
+                ):
                     try:
                         self._conn.close()
                     except Exception:
