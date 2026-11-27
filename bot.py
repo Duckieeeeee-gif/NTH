@@ -9,14 +9,24 @@ import sqlite3
 import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
+from urllib.parse import unquote, urlparse
 
 import discord
 from discord import app_commands
 from discord.ext import tasks
 from dotenv import load_dotenv
 
+try:
+    import pymysql
+except ImportError:
+    pymysql = None
+
 load_dotenv()
+load_dotenv(".ENV")
 TOKEN = os.getenv("DISCORD_TOKEN")
+
+DBIntegrityError = (sqlite3.IntegrityError, pymysql.err.IntegrityError) if pymysql else (sqlite3.IntegrityError,)
+DBOperationalError = (sqlite3.OperationalError, pymysql.err.OperationalError) if pymysql else (sqlite3.OperationalError,)
 
 # =====================================================
 #     CẤU HÌNH MÔN PHÁI NGHỊCH THỦY HÀN & GIAO DIỆN
@@ -104,157 +114,405 @@ def fit(text: str, width: int) -> str:
 
 
 # =====================================================
-#        CƠ SỞ DỮ LIỆU SQLITE (TỐI ƯU HIỆU NĂNG)
+#   CƠ SỞ DỮ LIỆU: JAWSDB MARIA (MARIADB) / SQLITE
 # =====================================================
-db = sqlite3.connect("players.db")
-db.row_factory = sqlite3.Row
-db.execute("PRAGMA journal_mode=WAL")
-db.execute("PRAGMA synchronous=NORMAL")
+class DBRow(dict):
+    """Row hỗ trợ cả truy cập theo tên cột row['col'] lẫn chỉ số row[0]."""
 
-db.execute(
-    """
-    CREATE TABLE IF NOT EXISTS members (
-        ign         TEXT PRIMARY KEY COLLATE NOCASE,
-        power       INTEGER NOT NULL DEFAULT 0,
-        clazz       TEXT NOT NULL DEFAULT '?',
-        level       INTEGER NOT NULL DEFAULT 1,
-        discord_id  INTEGER,
-        ntk_partner TEXT,
-        updated_at  TEXT NOT NULL
-    )
-    """
-)
-db.execute(
-    """
-    CREATE TABLE IF NOT EXISTS events (
-        id         INTEGER PRIMARY KEY AUTOINCREMENT,
-        title      TEXT NOT NULL,
-        start_ts   INTEGER NOT NULL,
-        duration   INTEGER NOT NULL DEFAULT 60,
-        capacity   INTEGER NOT NULL DEFAULT 60,
-        channel_id INTEGER,
-        message_id INTEGER,
-        started    INTEGER NOT NULL DEFAULT 0,
-        closed     INTEGER NOT NULL DEFAULT 0,
-        reminded   INTEGER NOT NULL DEFAULT 0
-    )
-    """
-)
-db.execute(
-    """
-    CREATE TABLE IF NOT EXISTS rsvp (
-        event_id   INTEGER NOT NULL,
-        discord_id INTEGER NOT NULL,
-        status     TEXT NOT NULL,
-        note       TEXT NOT NULL DEFAULT '',
-        updated_at INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (event_id, discord_id)
-    )
-    """
-)
-db.execute(
-    """
-    CREATE TABLE IF NOT EXISTS settings (
-        key   TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-    )
-    """
-)
-db.execute(
-    """
-    CREATE TABLE IF NOT EXISTS pending_requests (
-        id         INTEGER PRIMARY KEY AUTOINCREMENT,
-        discord_id INTEGER NOT NULL,
-        ign        TEXT NOT NULL,
-        clazz      TEXT NOT NULL,
-        power      INTEGER NOT NULL DEFAULT 0,
-        level      INTEGER NOT NULL DEFAULT 69,
-        created_at TEXT NOT NULL
-    )
-    """
-)
-db.execute(
-    """
-    CREATE TABLE IF NOT EXISTS discord_names (
-        discord_id   INTEGER PRIMARY KEY,
-        username     TEXT NOT NULL DEFAULT '',
-        display_name TEXT NOT NULL DEFAULT '',
-        updated_at   INTEGER NOT NULL DEFAULT 0
-    )
-    """
-)
+    def __init__(self, columns, values):
+        super().__init__(zip(columns, values))
+        self._vals = tuple(values)
 
-db.execute(
-    """
-    CREATE TABLE IF NOT EXISTS lottery_draws (
-        id          INTEGER PRIMARY KEY AUTOINCREMENT,
-        event_id    INTEGER NOT NULL DEFAULT 0,
-        event_title TEXT NOT NULL DEFAULT '',
-        drawn_at    INTEGER NOT NULL,
-        drawn_by    INTEGER NOT NULL,
-        num_cards   INTEGER NOT NULL,
-        categories  TEXT NOT NULL,
-        pool        TEXT NOT NULL,
-        winners     TEXT NOT NULL
-    )
-    """
-)
-# Mỗi bang chiến chỉ quay 1 lần
-db.execute(
-    "CREATE UNIQUE INDEX IF NOT EXISTS idx_lottery_event ON lottery_draws(event_id) WHERE event_id > 0"
-)
-# Kết quả đã quay thì KHÔNG sửa / xóa được (chặn ngay ở tầng dữ liệu)
-db.execute(
-    """
-    CREATE TRIGGER IF NOT EXISTS lottery_no_update BEFORE UPDATE ON lottery_draws
-    BEGIN SELECT RAISE(ABORT, 'Kết quả quay thưởng không thể chỉnh sửa'); END
-    """
-)
-db.execute(
-    """
-    CREATE TRIGGER IF NOT EXISTS lottery_no_delete BEFORE DELETE ON lottery_draws
-    BEGIN SELECT RAISE(ABORT, 'Kết quả quay thưởng không thể xóa'); END
-    """
-)
+    def __getitem__(self, key):
+        if isinstance(key, (int, slice)):
+            return self._vals[key]
+        return super().__getitem__(key)
 
-db.execute(
-    """
-    CREATE TABLE IF NOT EXISTS maintenance (
-        id          INTEGER PRIMARY KEY AUTOINCREMENT,
-        title       TEXT NOT NULL,
-        note        TEXT NOT NULL DEFAULT '',
-        start_ts    INTEGER NOT NULL,
-        end_ts      INTEGER NOT NULL,
-        done        INTEGER NOT NULL DEFAULT 0,
-        cancelled   INTEGER NOT NULL DEFAULT 0,
-        extended    INTEGER NOT NULL DEFAULT 0,
-        tag_role_id INTEGER,
-        channel_id  INTEGER,
-        message_id  INTEGER,
-        last_render TEXT NOT NULL DEFAULT '',
-        created_by  INTEGER
-    )
-    """
-)
 
-for alter_sql in (
-    "ALTER TABLE members ADD COLUMN ntk_partner TEXT",
-    "ALTER TABLE events ADD COLUMN reminded INTEGER NOT NULL DEFAULT 0",
-    "ALTER TABLE rsvp ADD COLUMN note TEXT NOT NULL DEFAULT ''",
-    "ALTER TABLE rsvp ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
-    "ALTER TABLE rsvp ADD COLUMN mode TEXT NOT NULL DEFAULT ''",
-    "CREATE INDEX IF NOT EXISTS idx_members_discord ON members(discord_id)",
-    "CREATE INDEX IF NOT EXISTS idx_rsvp_event ON rsvp(event_id, status)",
-):
-    try:
-        db.execute(alter_sql)
-    except sqlite3.OperationalError:
-        pass
-db.commit()
+class _CursorResult:
+    def __init__(self, rows=None, lastrowid=None, rowcount=0):
+        self._rows = rows or []
+        self.lastrowid = lastrowid
+        self.rowcount = rowcount
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def __iter__(self):
+        return iter(self._rows)
+
+
+def _qmark_to_pymysql(sql: str, has_params: bool) -> str:
+    """Chuyển placeholder ? -> %s (bỏ qua ? nằm trong chuỗi '...')."""
+    out = []
+    in_quote = False
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch == "'":
+            out.append(ch)
+            if in_quote and i + 1 < n and sql[i + 1] == "'":
+                out.append("'")
+                i += 2
+                continue
+            in_quote = not in_quote
+        elif ch == "%" and has_params:
+            out.append("%%")
+        elif ch == "?" and not in_quote:
+            out.append("%s")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+class DBWrapper:
+    def __init__(self):
+        db_url = (
+            os.getenv("JAWSDB_MARIA_URL")
+            or os.getenv("JAWSDB_URL")
+            or os.getenv("DATABASE_URL")
+            or ""
+        ).strip()
+        if db_url.startswith(("mysql://", "mariadb://", "mysql+pymysql://")):
+            if pymysql is None:
+                raise RuntimeError("Thiếu thư viện PyMySQL để kết nối JawsDB Maria.")
+            self.is_mysql = True
+            self._url = db_url
+            self._conn = self._connect_mysql()
+        else:
+            self.is_mysql = False
+            self._url = ""
+            self._conn = sqlite3.connect("players.db")
+            self._conn.row_factory = sqlite3.Row
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
+
+    def _connect_mysql(self):
+        parsed = urlparse(self._url)
+        return pymysql.connect(
+            host=parsed.hostname,
+            port=parsed.port or 3306,
+            user=unquote(parsed.username or ""),
+            password=unquote(parsed.password or ""),
+            database=parsed.path.lstrip("/"),
+            charset="utf8mb4",
+            autocommit=False,
+            connect_timeout=10,
+            read_timeout=30,
+            write_timeout=30,
+        )
+
+    def execute(self, sql: str, params=()):
+        if not self.is_mysql:
+            return self._conn.execute(sql, params)
+
+        param_tuple = tuple(params) if params else None
+        converted_sql = _qmark_to_pymysql(sql, has_params=bool(param_tuple))
+        for attempt in range(2):
+            try:
+                self._conn.ping(reconnect=True)
+                with self._conn.cursor() as cur:
+                    cur.execute(converted_sql, param_tuple)
+                    if cur.description:
+                        cols = [d[0] for d in cur.description]
+                        rows = [DBRow(cols, r) for r in cur.fetchall()]
+                    else:
+                        rows = []
+                    return _CursorResult(rows=rows, lastrowid=cur.lastrowid, rowcount=cur.rowcount)
+            except pymysql.err.OperationalError as e:
+                if attempt == 0 and e.args and e.args[0] in (2006, 2013, 2055, 4031):
+                    try:
+                        self._conn.close()
+                    except Exception:
+                        pass
+                    self._conn = self._connect_mysql()
+                    continue
+                raise
+
+    def commit(self):
+        self._conn.commit()
+
+
+db = DBWrapper()
+
+if db.is_mysql:
+    for ddl in (
+        """
+        CREATE TABLE IF NOT EXISTS members (
+            ign         VARCHAR(100) NOT NULL PRIMARY KEY,
+            power       BIGINT NOT NULL DEFAULT 0,
+            clazz       VARCHAR(50) NOT NULL DEFAULT '?',
+            level       INT NOT NULL DEFAULT 1,
+            discord_id  BIGINT NULL,
+            ntk_partner VARCHAR(100) NULL,
+            updated_at  VARCHAR(64) NOT NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS events (
+            id         INT AUTO_INCREMENT PRIMARY KEY,
+            title      VARCHAR(255) NOT NULL,
+            start_ts   BIGINT NOT NULL,
+            duration   INT NOT NULL DEFAULT 60,
+            capacity   INT NOT NULL DEFAULT 60,
+            channel_id BIGINT NULL,
+            message_id BIGINT NULL,
+            started    TINYINT NOT NULL DEFAULT 0,
+            closed     TINYINT NOT NULL DEFAULT 0,
+            reminded   TINYINT NOT NULL DEFAULT 0
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS rsvp (
+            event_id   INT NOT NULL,
+            discord_id BIGINT NOT NULL,
+            status     VARCHAR(32) NOT NULL,
+            note       VARCHAR(500) NOT NULL DEFAULT '',
+            updated_at BIGINT NOT NULL DEFAULT 0,
+            mode       VARCHAR(32) NOT NULL DEFAULT '',
+            PRIMARY KEY (event_id, discord_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS settings (
+            `key`   VARCHAR(120) NOT NULL PRIMARY KEY,
+            `value` LONGTEXT NOT NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS pending_requests (
+            id         INT AUTO_INCREMENT PRIMARY KEY,
+            discord_id BIGINT NOT NULL,
+            ign        VARCHAR(100) NOT NULL,
+            clazz      VARCHAR(50) NOT NULL,
+            power      BIGINT NOT NULL DEFAULT 0,
+            level      INT NOT NULL DEFAULT 69,
+            created_at VARCHAR(64) NOT NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS discord_names (
+            discord_id   BIGINT NOT NULL PRIMARY KEY,
+            username     VARCHAR(100) NOT NULL DEFAULT '',
+            display_name VARCHAR(100) NOT NULL DEFAULT '',
+            updated_at   BIGINT NOT NULL DEFAULT 0
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS lottery_draws (
+            id          INT AUTO_INCREMENT PRIMARY KEY,
+            event_id    INT NULL DEFAULT NULL,
+            event_title VARCHAR(255) NOT NULL DEFAULT '',
+            drawn_at    BIGINT NOT NULL,
+            drawn_by    BIGINT NOT NULL,
+            num_cards   INT NOT NULL,
+            categories  LONGTEXT NOT NULL,
+            pool        LONGTEXT NOT NULL,
+            winners     LONGTEXT NOT NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS maintenance (
+            id          INT AUTO_INCREMENT PRIMARY KEY,
+            title       VARCHAR(255) NOT NULL,
+            note        VARCHAR(2000) NOT NULL DEFAULT '',
+            start_ts    BIGINT NOT NULL,
+            end_ts      BIGINT NOT NULL,
+            done        TINYINT NOT NULL DEFAULT 0,
+            cancelled   TINYINT NOT NULL DEFAULT 0,
+            extended    INT NOT NULL DEFAULT 0,
+            tag_role_id BIGINT NULL,
+            channel_id  BIGINT NULL,
+            message_id  BIGINT NULL,
+            last_render VARCHAR(255) NOT NULL DEFAULT '',
+            created_by  BIGINT NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        """,
+    ):
+        db.execute(ddl)
+
+    for alter_sql in (
+        "ALTER TABLE members ADD COLUMN ntk_partner VARCHAR(100) NULL",
+        "ALTER TABLE events ADD COLUMN reminded TINYINT NOT NULL DEFAULT 0",
+        "ALTER TABLE rsvp ADD COLUMN note VARCHAR(500) NOT NULL DEFAULT ''",
+        "ALTER TABLE rsvp ADD COLUMN updated_at BIGINT NOT NULL DEFAULT 0",
+        "ALTER TABLE rsvp ADD COLUMN mode VARCHAR(32) NOT NULL DEFAULT ''",
+        "CREATE INDEX idx_members_discord ON members(discord_id)",
+        "CREATE INDEX idx_rsvp_event ON rsvp(event_id, status)",
+        "CREATE UNIQUE INDEX idx_lottery_event ON lottery_draws(event_id)",
+    ):
+        try:
+            db.execute(alter_sql)
+        except DBOperationalError:
+            pass
+
+    for trig_sql in (
+        """
+        CREATE TRIGGER IF NOT EXISTS lottery_no_update
+        BEFORE UPDATE ON lottery_draws
+        FOR EACH ROW
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Kết quả quay thưởng không thể chỉnh sửa'
+        """,
+        """
+        CREATE TRIGGER IF NOT EXISTS lottery_no_delete
+        BEFORE DELETE ON lottery_draws
+        FOR EACH ROW
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Kết quả quay thưởng không thể xóa'
+        """,
+    ):
+        try:
+            db.execute(trig_sql)
+        except DBOperationalError:
+            pass
+    db.commit()
+else:
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS members (
+            ign         TEXT PRIMARY KEY COLLATE NOCASE,
+            power       INTEGER NOT NULL DEFAULT 0,
+            clazz       TEXT NOT NULL DEFAULT '?',
+            level       INTEGER NOT NULL DEFAULT 1,
+            discord_id  INTEGER,
+            ntk_partner TEXT,
+            updated_at  TEXT NOT NULL
+        )
+        """
+    )
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS events (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            title      TEXT NOT NULL,
+            start_ts   INTEGER NOT NULL,
+            duration   INTEGER NOT NULL DEFAULT 60,
+            capacity   INTEGER NOT NULL DEFAULT 60,
+            channel_id INTEGER,
+            message_id INTEGER,
+            started    INTEGER NOT NULL DEFAULT 0,
+            closed     INTEGER NOT NULL DEFAULT 0,
+            reminded   INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rsvp (
+            event_id   INTEGER NOT NULL,
+            discord_id INTEGER NOT NULL,
+            status     TEXT NOT NULL,
+            note       TEXT NOT NULL DEFAULT '',
+            updated_at INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (event_id, discord_id)
+        )
+        """
+    )
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS settings (
+            `key`   TEXT PRIMARY KEY,
+            `value` TEXT NOT NULL
+        )
+        """
+    )
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS pending_requests (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            discord_id INTEGER NOT NULL,
+            ign        TEXT NOT NULL,
+            clazz      TEXT NOT NULL,
+            power      INTEGER NOT NULL DEFAULT 0,
+            level      INTEGER NOT NULL DEFAULT 69,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS discord_names (
+            discord_id   INTEGER PRIMARY KEY,
+            username     TEXT NOT NULL DEFAULT '',
+            display_name TEXT NOT NULL DEFAULT '',
+            updated_at   INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS lottery_draws (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id    INTEGER,
+            event_title TEXT NOT NULL DEFAULT '',
+            drawn_at    INTEGER NOT NULL,
+            drawn_by    INTEGER NOT NULL,
+            num_cards   INTEGER NOT NULL,
+            categories  TEXT NOT NULL,
+            pool        TEXT NOT NULL,
+            winners     TEXT NOT NULL
+        )
+        """
+    )
+    # Mỗi bang chiến chỉ quay 1 lần
+    db.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_lottery_event ON lottery_draws(event_id) WHERE event_id > 0"
+    )
+    # Kết quả đã quay thì KHÔNG sửa / xóa được (chặn ngay ở tầng dữ liệu)
+    db.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS lottery_no_update BEFORE UPDATE ON lottery_draws
+        BEGIN SELECT RAISE(ABORT, 'Kết quả quay thưởng không thể chỉnh sửa'); END
+        """
+    )
+    db.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS lottery_no_delete BEFORE DELETE ON lottery_draws
+        BEGIN SELECT RAISE(ABORT, 'Kết quả quay thưởng không thể xóa'); END
+        """
+    )
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS maintenance (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            title       TEXT NOT NULL,
+            note        TEXT NOT NULL DEFAULT '',
+            start_ts    INTEGER NOT NULL,
+            end_ts      INTEGER NOT NULL,
+            done        INTEGER NOT NULL DEFAULT 0,
+            cancelled   INTEGER NOT NULL DEFAULT 0,
+            extended    INTEGER NOT NULL DEFAULT 0,
+            tag_role_id INTEGER,
+            channel_id  INTEGER,
+            message_id  INTEGER,
+            last_render TEXT NOT NULL DEFAULT '',
+            created_by  INTEGER
+        )
+        """
+    )
+
+    for alter_sql in (
+        "ALTER TABLE members ADD COLUMN ntk_partner TEXT",
+        "ALTER TABLE events ADD COLUMN reminded INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE rsvp ADD COLUMN note TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE rsvp ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE rsvp ADD COLUMN mode TEXT NOT NULL DEFAULT ''",
+        "CREATE INDEX IF NOT EXISTS idx_members_discord ON members(discord_id)",
+        "CREATE INDEX IF NOT EXISTS idx_rsvp_event ON rsvp(event_id, status)",
+    ):
+        try:
+            db.execute(alter_sql)
+        except sqlite3.OperationalError:
+            pass
+    db.commit()
 
 
 def get_setting(key: str, default: str = "") -> str:
-    row = db.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    row = db.execute("SELECT `value` FROM settings WHERE `key` = ?", (key,)).fetchone()
     if row is not None:
         return row["value"]
     env_map = {
@@ -265,14 +523,116 @@ def get_setting(key: str, default: str = "") -> str:
 
 
 def set_setting(key: str, value: str):
-    db.execute(
-        """
-        INSERT INTO settings (key, value) VALUES (?, ?)
-        ON CONFLICT(key) DO UPDATE SET value = excluded.value
-        """,
-        (key, str(value)),
-    )
+    if db.is_mysql:
+        db.execute(
+            """
+            INSERT INTO settings (`key`, `value`) VALUES (?, ?)
+            ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)
+            """,
+            (key, str(value)),
+        )
+    else:
+        db.execute(
+            """
+            INSERT INTO settings (`key`, `value`) VALUES (?, ?)
+            ON CONFLICT(`key`) DO UPDATE SET `value` = excluded.`value`
+            """,
+            (key, str(value)),
+        )
     db.commit()
+
+
+def _auto_migrate_sqlite_to_mysql():
+    """Nếu đang chạy JawsDB Maria lần đầu (DB trống) và có players.db, tự động chép dữ liệu sang."""
+    if not db.is_mysql or not os.path.exists("players.db"):
+        return
+    if get_setting("migrated_from_sqlite", "") == "1":
+        return
+    has_data = (
+        db.execute("SELECT COUNT(*) FROM members").fetchone()[0] > 0
+        or db.execute("SELECT COUNT(*) FROM events").fetchone()[0] > 0
+        or db.execute("SELECT COUNT(*) FROM settings").fetchone()[0] > 0
+    )
+    if has_data:
+        return
+
+    src = sqlite3.connect("players.db")
+    src.row_factory = sqlite3.Row
+    try:
+        for r in src.execute("SELECT ign, power, clazz, level, discord_id, ntk_partner, updated_at FROM members"):
+            db.execute(
+                """
+                INSERT INTO members (ign, power, clazz, level, discord_id, ntk_partner, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE
+                    power=VALUES(power), clazz=VALUES(clazz), level=VALUES(level),
+                    discord_id=VALUES(discord_id), ntk_partner=VALUES(ntk_partner), updated_at=VALUES(updated_at)
+                """,
+                (r["ign"], r["power"], r["clazz"], r["level"], r["discord_id"], r["ntk_partner"], r["updated_at"]),
+            )
+        for r in src.execute("SELECT id, title, start_ts, duration, capacity, channel_id, message_id, started, closed, reminded FROM events"):
+            db.execute(
+                """
+                INSERT IGNORE INTO events (id, title, start_ts, duration, capacity, channel_id, message_id, started, closed, reminded)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (r["id"], r["title"], r["start_ts"], r["duration"], r["capacity"], r["channel_id"], r["message_id"], r["started"], r["closed"], r["reminded"]),
+            )
+        for r in src.execute("SELECT event_id, discord_id, status, note, updated_at, mode FROM rsvp"):
+            db.execute(
+                """
+                INSERT IGNORE INTO rsvp (event_id, discord_id, status, note, updated_at, mode)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (r["event_id"], r["discord_id"], r["status"], r["note"], r["updated_at"], r["mode"]),
+            )
+        for r in src.execute("SELECT `key`, `value` FROM settings"):
+            db.execute(
+                "INSERT IGNORE INTO settings (`key`, `value`) VALUES (?, ?)",
+                (r["key"], r["value"]),
+            )
+        for r in src.execute("SELECT id, discord_id, ign, clazz, power, level, created_at FROM pending_requests"):
+            db.execute(
+                """
+                INSERT IGNORE INTO pending_requests (id, discord_id, ign, clazz, power, level, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (r["id"], r["discord_id"], r["ign"], r["clazz"], r["power"], r["level"], r["created_at"]),
+            )
+        for r in src.execute("SELECT discord_id, username, display_name, updated_at FROM discord_names"):
+            db.execute(
+                """
+                INSERT IGNORE INTO discord_names (discord_id, username, display_name, updated_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (r["discord_id"], r["username"], r["display_name"], r["updated_at"]),
+            )
+        for r in src.execute("SELECT id, event_id, event_title, drawn_at, drawn_by, num_cards, categories, pool, winners FROM lottery_draws"):
+            ev_id = r["event_id"] if r["event_id"] and r["event_id"] > 0 else None
+            db.execute(
+                """
+                INSERT IGNORE INTO lottery_draws (id, event_id, event_title, drawn_at, drawn_by, num_cards, categories, pool, winners)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (r["id"], ev_id, r["event_title"], r["drawn_at"], r["drawn_by"], r["num_cards"], r["categories"], r["pool"], r["winners"]),
+            )
+        for r in src.execute("SELECT id, title, note, start_ts, end_ts, done, cancelled, extended, tag_role_id, channel_id, message_id, last_render, created_by FROM maintenance"):
+            db.execute(
+                """
+                INSERT IGNORE INTO maintenance (id, title, note, start_ts, end_ts, done, cancelled, extended, tag_role_id, channel_id, message_id, last_render, created_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (r["id"], r["title"], r["note"], r["start_ts"], r["end_ts"], r["done"], r["cancelled"], r["extended"], r["tag_role_id"], r["channel_id"], r["message_id"], r["last_render"], r["created_by"]),
+            )
+        db.commit()
+        set_setting("migrated_from_sqlite", "1")
+        print("[DB] Đã tự động migrate dữ liệu từ players.db sang JawsDB Maria.")
+    finally:
+        src.close()
+
+
+_auto_migrate_sqlite_to_mysql()
+
 
 
 def get_member_rank(ign: str) -> tuple[int, int]:
@@ -553,16 +913,28 @@ def process_csv_import(raw_text: str, xoa_nguoi_da_roi: bool = True) -> dict:
                 db.execute("UPDATE members SET ntk_partner = ? WHERE ntk_partner = ?", (ten, hits[0]))
                 exists = True
         seen.add(ten.lower())
-        db.execute(
-            """
-            INSERT INTO members (ign, power, clazz, level, discord_id, updated_at)
-            VALUES (?, ?, ?, ?, NULL, ?)
-            ON CONFLICT(ign) DO UPDATE SET
-                power=excluded.power, clazz=excluded.clazz,
-                level=excluded.level, updated_at=excluded.updated_at
-            """,
-            (ten, power, clazz, level, now()),
-        )
+        if db.is_mysql:
+            db.execute(
+                """
+                INSERT INTO members (ign, power, clazz, level, discord_id, updated_at)
+                VALUES (?, ?, ?, ?, NULL, ?)
+                ON DUPLICATE KEY UPDATE
+                    power=VALUES(power), clazz=VALUES(clazz),
+                    level=VALUES(level), updated_at=VALUES(updated_at)
+                """,
+                (ten, power, clazz, level, now()),
+            )
+        else:
+            db.execute(
+                """
+                INSERT INTO members (ign, power, clazz, level, discord_id, updated_at)
+                VALUES (?, ?, ?, ?, NULL, ?)
+                ON CONFLICT(ign) DO UPDATE SET
+                    power=excluded.power, clazz=excluded.clazz,
+                    level=excluded.level, updated_at=excluded.updated_at
+                """,
+                (ten, power, clazz, level, now()),
+            )
         if exists:
             updated_count += 1
         else:
@@ -781,17 +1153,30 @@ async def ensure_discord_names(ids):
     results = await asyncio.gather(*(fetch(i) for i in missing))
     ts = int(time.time())
     for i, name, disp in results:
-        db.execute(
-            """
-            INSERT INTO discord_names (discord_id, username, display_name, updated_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(discord_id) DO UPDATE SET
-                username = excluded.username,
-                display_name = excluded.display_name,
-                updated_at = excluded.updated_at
-            """,
-            (i, name, disp, ts),
-        )
+        if db.is_mysql:
+            db.execute(
+                """
+                INSERT INTO discord_names (discord_id, username, display_name, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE
+                    username = VALUES(username),
+                    display_name = VALUES(display_name),
+                    updated_at = VALUES(updated_at)
+                """,
+                (i, name, disp, ts),
+            )
+        else:
+            db.execute(
+                """
+                INSERT INTO discord_names (discord_id, username, display_name, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(discord_id) DO UPDATE SET
+                    username = excluded.username,
+                    display_name = excluded.display_name,
+                    updated_at = excluded.updated_at
+                """,
+                (i, name, disp, ts),
+            )
     db.commit()
 
 
@@ -1276,16 +1661,28 @@ async def handle_approval_action(interaction: discord.Interaction, req_id: int, 
     guild = interaction.guild or (bot.get_guild(guild_id) if guild_id else None)
 
     if approve:
-        db.execute(
-            """
-            INSERT INTO members (ign, power, clazz, level, discord_id, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(ign) DO UPDATE SET
-                power=excluded.power, clazz=excluded.clazz,
-                discord_id=excluded.discord_id, updated_at=excluded.updated_at
-            """,
-            (req["ign"], req["power"], req["clazz"], req["level"], req["discord_id"], now()),
-        )
+        if db.is_mysql:
+            db.execute(
+                """
+                INSERT INTO members (ign, power, clazz, level, discord_id, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE
+                    power=VALUES(power), clazz=VALUES(clazz),
+                    discord_id=VALUES(discord_id), updated_at=VALUES(updated_at)
+                """,
+                (req["ign"], req["power"], req["clazz"], req["level"], req["discord_id"], now()),
+            )
+        else:
+            db.execute(
+                """
+                INSERT INTO members (ign, power, clazz, level, discord_id, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(ign) DO UPDATE SET
+                    power=excluded.power, clazz=excluded.clazz,
+                    discord_id=excluded.discord_id, updated_at=excluded.updated_at
+                """,
+                (req["ign"], req["power"], req["clazz"], req["level"], req["discord_id"], now()),
+            )
         db.commit()
         notes = await grant_member_role_and_nick(guild, req["discord_id"], req["ign"])
 
@@ -1351,7 +1748,7 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
 
     def get_filtered_rows(self) -> list[sqlite3.Row]:
         key = fold(self.search_query)
-        rows = db.execute("SELECT * FROM members ORDER BY ign COLLATE NOCASE ASC").fetchall()
+        rows = db.execute("SELECT * FROM members ORDER BY ign ASC").fetchall()
         out = []
         for r in rows:
             if self.mode == "baodanh" and self.only_unclaimed and r["discord_id"] and r["discord_id"] != self.user_id:
@@ -1641,15 +2038,26 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
                     mode_to_set, status_to_set = status_to_set, "yes"
                 if status_to_set == "yes" and yes_count >= ev["capacity"]:
                     status_to_set = "late"
-                db.execute(
-                    """
-                    INSERT INTO rsvp (event_id, discord_id, status, mode, updated_at)
-                    VALUES (?, ?, ?, ?, ?)
-                    ON CONFLICT(event_id, discord_id) DO UPDATE SET
-                        status = excluded.status, mode = excluded.mode, updated_at = excluded.updated_at
-                    """,
-                    (self.event_id, self.user_id, status_to_set, mode_to_set, int(time.time())),
-                )
+                if db.is_mysql:
+                    db.execute(
+                        """
+                        INSERT INTO rsvp (event_id, discord_id, status, mode, updated_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON DUPLICATE KEY UPDATE
+                            status = VALUES(status), mode = VALUES(mode), updated_at = VALUES(updated_at)
+                        """,
+                        (self.event_id, self.user_id, status_to_set, mode_to_set, int(time.time())),
+                    )
+                else:
+                    db.execute(
+                        """
+                        INSERT INTO rsvp (event_id, discord_id, status, mode, updated_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(event_id, discord_id) DO UPDATE SET
+                            status = excluded.status, mode = excluded.mode, updated_at = excluded.updated_at
+                        """,
+                        (self.event_id, self.user_id, status_to_set, mode_to_set, int(time.time())),
+                    )
                 db.commit()
                 notes.append(f"⚔️ Đã tự động tích dấu **{status_to_set.upper()}** cho sự kiện **{ev['title']}**!")
                 await refresh_message(ev)
@@ -2218,13 +2626,13 @@ class ListLayout(discord.ui.LayoutView):
             """
             SELECT COUNT(*) AS total,
                    SUM(CASE WHEN discord_id IS NOT NULL THEN 1 ELSE 0 END) AS done,
-                   CAST(AVG(power) AS INTEGER) AS avg_power
+                   AVG(power) AS avg_power
             FROM members
             """
         ).fetchone()
-        total = stats["total"] or 0
-        done = stats["done"] or 0
-        avg_power = stats["avg_power"] or 0
+        total = int(stats["total"] or 0)
+        done = int(stats["done"] or 0)
+        avg_power = int(stats["avg_power"] or 0)
 
         sect_counts = {}
         for r in rows:
@@ -2697,13 +3105,13 @@ async def send_monday_weekly_report(force_create_event: bool = False) -> tuple[b
         """
         SELECT COUNT(*) AS total,
                SUM(CASE WHEN discord_id IS NOT NULL THEN 1 ELSE 0 END) AS done,
-               CAST(AVG(power) AS INTEGER) AS avg_power
+               AVG(power) AS avg_power
         FROM members
         """
     ).fetchone()
-    total = stats["total"] or 0
-    done = stats["done"] or 0
-    avg_power = stats["avg_power"] or 0
+    total = int(stats["total"] or 0)
+    done = int(stats["done"] or 0)
+    avg_power = int(stats["avg_power"] or 0)
 
     top3 = db.execute("SELECT ign, clazz, power FROM members ORDER BY power DESC LIMIT 3").fetchall()
     unlinked = db.execute(
@@ -2906,10 +3314,15 @@ def detailed_rsvp_list(event_id: int, status: str) -> list[sqlite3.Row]:
         SELECT m.ign, m.clazz, m.power, m.level, m.discord_id, m.ntk_partner, r.note, r.mode
         FROM rsvp r
         JOIN (
-            SELECT discord_id, ign, clazz, level, ntk_partner, MAX(power) AS power
-            FROM members
-            WHERE discord_id IS NOT NULL
-            GROUP BY discord_id
+            SELECT m1.discord_id, m1.ign, m1.clazz, m1.level, m1.ntk_partner, m1.power
+            FROM members m1
+            WHERE m1.discord_id IS NOT NULL
+              AND m1.ign = (
+                SELECT m2.ign FROM members m2
+                WHERE m2.discord_id = m1.discord_id
+                ORDER BY m2.power DESC, m2.ign ASC
+                LIMIT 1
+              )
         ) m ON m.discord_id = r.discord_id
         WHERE r.event_id = ? AND r.status = ?
         ORDER BY m.power DESC, m.ign ASC
@@ -3464,15 +3877,26 @@ async def handle_click(interaction: discord.Interaction, event_id: int, key: str
                 "SELECT COUNT(*) FROM rsvp WHERE event_id = ? AND status = 'yes'", (event_id,)
             ).fetchone()[0]
             status = "yes" if yes_count < ev["capacity"] else "late"
-            db.execute(
-                """
-                INSERT INTO rsvp (event_id, discord_id, status, mode, updated_at)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(event_id, discord_id) DO UPDATE SET
-                    status = excluded.status, mode = excluded.mode, updated_at = excluded.updated_at
-                """,
-                (event_id, uid, status, key, int(time.time())),
-            )
+            if db.is_mysql:
+                db.execute(
+                    """
+                    INSERT INTO rsvp (event_id, discord_id, status, mode, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON DUPLICATE KEY UPDATE
+                        status = VALUES(status), mode = VALUES(mode), updated_at = VALUES(updated_at)
+                    """,
+                    (event_id, uid, status, key, int(time.time())),
+                )
+            else:
+                db.execute(
+                    """
+                    INSERT INTO rsvp (event_id, discord_id, status, mode, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(event_id, discord_id) DO UPDATE SET
+                        status = excluded.status, mode = excluded.mode, updated_at = excluded.updated_at
+                    """,
+                    (event_id, uid, status, key, int(time.time())),
+                )
             msg = f"✅ Bạn đã chọn **{label}** và được ghi danh **" + (
                 "Tham gia**." if status == "yes" else "Đi trễ / Dự bị** (đội chính đã đủ người)."
             )
@@ -3506,16 +3930,28 @@ async def handle_click(interaction: discord.Interaction, event_id: int, key: str
                     ephemeral=True,
                 )
                 return
-        db.execute(
-            """
-            INSERT INTO rsvp (event_id, discord_id, status, updated_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(event_id, discord_id) DO UPDATE SET
-                status = excluded.status,
-                updated_at = excluded.updated_at
-            """,
-            (event_id, uid, key, int(time.time())),
-        )
+        if db.is_mysql:
+            db.execute(
+                """
+                INSERT INTO rsvp (event_id, discord_id, status, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE
+                    status = VALUES(status),
+                    updated_at = VALUES(updated_at)
+                """,
+                (event_id, uid, key, int(time.time())),
+            )
+        else:
+            db.execute(
+                """
+                INSERT INTO rsvp (event_id, discord_id, status, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(event_id, discord_id) DO UPDATE SET
+                    status = excluded.status,
+                    updated_at = excluded.updated_at
+                """,
+                (event_id, uid, key, int(time.time())),
+            )
     db.commit()
     await interaction.response.edit_message(view=EventLayout(event_id))
 
@@ -3835,9 +4271,17 @@ def rsvp_pool(event_id: int) -> list:
     rows = db.execute(
         """
         SELECT m.ign, m.discord_id FROM rsvp r
-        JOIN (SELECT discord_id, ign, MAX(power) FROM members
-              WHERE discord_id IS NOT NULL GROUP BY discord_id) m
-          ON m.discord_id = r.discord_id
+        JOIN (
+            SELECT m1.discord_id, m1.ign
+            FROM members m1
+            WHERE m1.discord_id IS NOT NULL
+              AND m1.ign = (
+                SELECT m2.ign FROM members m2
+                WHERE m2.discord_id = m1.discord_id
+                ORDER BY m2.power DESC, m2.ign ASC
+                LIMIT 1
+              )
+        ) m ON m.discord_id = r.discord_id
         WHERE r.event_id = ? AND r.status = 'yes'
         ORDER BY m.ign
         """,
@@ -3858,7 +4302,7 @@ def save_draw(event, user_id: int, resolved: dict, pool: list, winners: list) ->
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
-            event["id"] if event else 0,
+            event["id"] if event else None,
             event["title"] if event else "",
             int(time.time()),
             user_id,
@@ -4002,7 +4446,7 @@ class DrawPreviewLayout(discord.ui.LayoutView):
         winners = rng.sample(self.pool, min(self.so_the, len(self.pool)))
         try:
             draw_id = save_draw(self.event, interaction.user.id, self.resolved, self.pool, winners)
-        except sqlite3.IntegrityError:
+        except DBIntegrityError:
             await interaction.edit_original_response(
                 view=simple_layout("⚠️ Bang chiến này đã quay thưởng rồi. Xem lại bằng `/lich_su_quay`.", 0xE67E22)
             )
@@ -4544,5 +4988,8 @@ async def doiphai_autocomplete(interaction: discord.Interaction, current: str):
         if not key or key in fold(r["ign"])
     ][:25]
 
+
+if not TOKEN:
+    raise RuntimeError("Thiếu biến môi trường DISCORD_TOKEN!")
 
 bot.run(TOKEN)
