@@ -351,23 +351,34 @@ if db.is_mysql:
         except DBOperationalError:
             pass
 
-    for trig_sql in (
-        """
-        CREATE TRIGGER IF NOT EXISTS lottery_no_update
-        BEFORE UPDATE ON lottery_draws
-        FOR EACH ROW
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Kết quả quay thưởng không thể chỉnh sửa'
-        """,
-        """
-        CREATE TRIGGER IF NOT EXISTS lottery_no_delete
-        BEFORE DELETE ON lottery_draws
-        FOR EACH ROW
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Kết quả quay thưởng không thể xóa'
-        """,
+    for trig_name, trig_sql in (
+        (
+            "lottery_no_update",
+            """
+            CREATE TRIGGER lottery_no_update
+            BEFORE UPDATE ON lottery_draws
+            FOR EACH ROW
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Kết quả quay thưởng không thể chỉnh sửa'
+            """,
+        ),
+        (
+            "lottery_no_delete",
+            """
+            CREATE TRIGGER lottery_no_delete
+            BEFORE DELETE ON lottery_draws
+            FOR EACH ROW
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Kết quả quay thưởng không thể xóa'
+            """,
+        ),
     ):
         try:
-            db.execute(trig_sql)
-        except DBOperationalError:
+            exists = db.execute(
+                "SELECT 1 FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME = ?",
+                (trig_name,),
+            ).fetchone()
+            if not exists:
+                db.execute(trig_sql)
+        except Exception:
             pass
     db.commit()
 else:
