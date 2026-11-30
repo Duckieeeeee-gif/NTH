@@ -516,46 +516,125 @@ if db.is_mysql:
             pass
     db.commit()
 
-    if os.path.exists("players.db"):
-        has_data = (
-            db.execute("SELECT COUNT(*) FROM members").fetchone()[0]
-            or db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
-            or db.execute("SELECT COUNT(*) FROM settings").fetchone()[0]
+
+def _import_sqlite_db(src_conn: sqlite3.Connection, mode: str = "gop"):
+    """Đồng bộ dữ liệu từ file SQLite (players.db / backup) vào DB đang chạy."""
+    if mode == "thay_the":
+        for tbl in ("rsvp", "events", "members", "settings", "pending_requests", "discord_names", "maintenance"):
+            db.execute(f"DELETE FROM {tbl}")
+
+    table_specs = (
+        ("members", ("ign", "power", "clazz", "level", "discord_id", "ntk_partner", "updated_at"), ("ign",)),
+        ("events", ("id", "title", "start_ts", "duration", "capacity", "channel_id", "message_id", "started", "closed", "reminded"), ("id",)),
+        ("settings", ("key", "value"), ("key",)),
+        ("pending_requests", ("id", "discord_id", "ign", "clazz", "power", "level", "created_at"), ("id",)),
+        ("discord_names", ("discord_id", "username", "display_name", "updated_at"), ("discord_id",)),
+        ("maintenance", ("id", "title", "note", "start_ts", "end_ts", "done", "cancelled", "extended", "tag_role_id", "channel_id", "message_id", "last_render", "created_by"), ("id",)),
+    )
+    for table, cols, pk_cols in table_specs:
+        col_sql = ", ".join(f"`{c}`" for c in cols)
+        placeholders = ", ".join("?" for _ in cols)
+        try:
+            rows = src_conn.execute(f"SELECT {col_sql} FROM {table}").fetchall()
+        except sqlite3.OperationalError:
+            continue
+        if not rows:
+            continue
+        if db.is_mysql:
+            non_pk = [c for c in cols if c not in pk_cols]
+            if table == "members" and mode == "gop":
+                upd_parts = []
+                for c in non_pk:
+                    if c in ("discord_id", "ntk_partner"):
+                        upd_parts.append(f"`{c}` = COALESCE(VALUES(`{c}`), `{c}`)")
+                    else:
+                        upd_parts.append(f"`{c}` = VALUES(`{c}`)")
+                upd = ", ".join(upd_parts)
+            else:
+                upd = ", ".join(f"`{c}` = VALUES(`{c}`)" for c in non_pk) if non_pk else f"`{pk_cols[0]}` = `{pk_cols[0]}`"
+            sql = f"INSERT INTO {table} ({col_sql}) VALUES ({placeholders}) ON DUPLICATE KEY UPDATE {upd}"
+        else:
+            sql = f"INSERT OR REPLACE INTO {table} ({col_sql}) VALUES ({placeholders})"
+        for r in rows:
+            db.execute(sql, tuple(r[c] for c in cols))
+
+    try:
+        rsvp_cols = ("event_id", "discord_id", "status", "note", "updated_at", "mode")
+        rsvp_rows = src_conn.execute(
+            "SELECT event_id, discord_id, status, note, updated_at, mode FROM rsvp"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        rsvp_rows = []
+    for r in rsvp_rows:
+        vals = tuple(r[c] for c in rsvp_cols)
+        if db.is_mysql:
+            db.execute(
+                """
+                INSERT INTO rsvp (event_id, discord_id, status, note, updated_at, mode)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE
+                    status = IF(VALUES(updated_at) >= updated_at, VALUES(status), status),
+                    note = IF(VALUES(updated_at) >= updated_at, VALUES(note), note),
+                    mode = IF(VALUES(updated_at) >= updated_at, VALUES(mode), IF(mode = '', VALUES(mode), mode)),
+                    updated_at = GREATEST(updated_at, VALUES(updated_at))
+                """,
+                vals,
+            )
+        else:
+            db.execute(
+                """
+                INSERT INTO rsvp (event_id, discord_id, status, note, updated_at, mode)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(event_id, discord_id) DO UPDATE SET
+                    status = excluded.status,
+                    note = excluded.note,
+                    mode = CASE WHEN excluded.mode != '' THEN excluded.mode ELSE rsvp.mode END,
+                    updated_at = excluded.updated_at
+                WHERE excluded.updated_at >= rsvp.updated_at
+                """,
+                vals,
+            )
+
+    try:
+        lot_cols = ("id", "event_id", "event_title", "drawn_at", "drawn_by", "num_cards", "categories", "pool", "winners")
+        lot_rows = src_conn.execute(
+            "SELECT id, event_id, event_title, drawn_at, drawn_by, num_cards, categories, pool, winners FROM lottery_draws"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        lot_rows = []
+    for r in lot_rows:
+        vals = [r[c] for c in lot_cols]
+        if db.is_mysql and vals[1] == 0:
+            vals[1] = None
+        ins_kw = "INSERT IGNORE" if db.is_mysql else "INSERT OR IGNORE"
+        db.execute(
+            f"{ins_kw} INTO lottery_draws (id, event_id, event_title, drawn_at, drawn_by, num_cards, categories, pool, winners) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            tuple(vals),
         )
-        if not has_data:
-            src_conn = sqlite3.connect("file:players.db?mode=ro", uri=True)
-            src_conn.row_factory = sqlite3.Row
-            try:
-                seed_tables = (
-                    ("members", ("ign", "power", "clazz", "level", "discord_id", "ntk_partner", "updated_at")),
-                    ("events", ("id", "title", "start_ts", "duration", "capacity", "channel_id", "message_id", "started", "closed", "reminded")),
-                    ("rsvp", ("event_id", "discord_id", "status", "note", "updated_at", "mode")),
-                    ("settings", ("key", "value")),
-                    ("pending_requests", ("id", "discord_id", "ign", "clazz", "power", "level", "created_at")),
-                    ("discord_names", ("discord_id", "username", "display_name", "updated_at")),
-                    ("lottery_draws", ("id", "event_id", "event_title", "drawn_at", "drawn_by", "num_cards", "categories", "pool", "winners")),
-                    ("maintenance", ("id", "title", "note", "start_ts", "end_ts", "done", "cancelled", "extended", "tag_role_id", "channel_id", "message_id", "last_render", "created_by")),
-                )
-                for table, cols in seed_tables:
-                    col_sql = ", ".join(f"`{c}`" for c in cols)
-                    placeholders = ", ".join("?" for _ in cols)
-                    try:
-                        src_rows = src_conn.execute(f"SELECT {col_sql} FROM {table}").fetchall()
-                    except sqlite3.OperationalError:
-                        continue
-                    for sr in src_rows:
-                        vals = [sr[c] for c in cols]
-                        if table == "lottery_draws" and vals[1] == 0:
-                            vals[1] = None
-                        db.execute(
-                            f"INSERT IGNORE INTO {table} ({col_sql}) VALUES ({placeholders})",
-                            tuple(vals),
-                        )
-                db.commit()
-                print("✅ Đã đồng bộ dữ liệu ban đầu từ players.db sang JawsDB.")
-            finally:
-                src_conn.close()
-else:
+    db.commit()
+
+
+_SYNC_MARKER = "2026-11-30-zip2"
+_SYNCED_ON_BOOT = False
+if db.is_mysql and os.path.exists("players.db"):
+    _m_row = db.execute("SELECT `value` FROM settings WHERE `key` = ?", ("db_sync_marker",)).fetchone()
+    if not _m_row or _m_row["value"] != _SYNC_MARKER:
+        _src_conn = sqlite3.connect("file:players.db?mode=ro", uri=True)
+        _src_conn.row_factory = sqlite3.Row
+        try:
+            _import_sqlite_db(_src_conn, mode="gop")
+            db.execute(
+                "INSERT INTO settings (`key`, `value`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)",
+                ("db_sync_marker", _SYNC_MARKER),
+            )
+            db.commit()
+            _SYNCED_ON_BOOT = True
+            print("✅ Đã tự động đồng bộ/gộp dữ liệu mới từ players.db sang JawsDB.")
+        finally:
+            _src_conn.close()
+
+if not db.is_mysql:
     db.execute(
         """
         CREATE TABLE IF NOT EXISTS members (
@@ -2450,6 +2529,11 @@ async def on_ready():
         )
     except discord.HTTPException:
         pass
+    global _SYNCED_ON_BOOT
+    if _SYNCED_ON_BOOT:
+        _SYNCED_ON_BOOT = False
+        for ev in db.execute("SELECT * FROM events WHERE closed = 0 AND message_id IS NOT NULL").fetchall():
+            await refresh_message(ev)
 
 
 @bot.event
@@ -5542,94 +5626,7 @@ async def phuchoi_db(
         src_conn.row_factory = sqlite3.Row
 
         try:
-            if mode == "thay_the":
-                for tbl in ("rsvp", "events", "members", "settings", "pending_requests", "discord_names", "maintenance"):
-                    db.execute(f"DELETE FROM {tbl}")
-
-            table_specs = (
-                ("members", ("ign", "power", "clazz", "level", "discord_id", "ntk_partner", "updated_at"), ("ign",)),
-                ("events", ("id", "title", "start_ts", "duration", "capacity", "channel_id", "message_id", "started", "closed", "reminded"), ("id",)),
-                ("settings", ("key", "value"), ("key",)),
-                ("pending_requests", ("id", "discord_id", "ign", "clazz", "power", "level", "created_at"), ("id",)),
-                ("discord_names", ("discord_id", "username", "display_name", "updated_at"), ("discord_id",)),
-                ("maintenance", ("id", "title", "note", "start_ts", "end_ts", "done", "cancelled", "extended", "tag_role_id", "channel_id", "message_id", "last_render", "created_by"), ("id",)),
-            )
-            for table, cols, pk_cols in table_specs:
-                col_sql = ", ".join(f"`{c}`" for c in cols)
-                placeholders = ", ".join("?" for _ in cols)
-                try:
-                    rows = src_conn.execute(f"SELECT {col_sql} FROM {table}").fetchall()
-                except sqlite3.OperationalError:
-                    continue
-                if not rows:
-                    continue
-                if db.is_mysql:
-                    non_pk = [c for c in cols if c not in pk_cols]
-                    upd = ", ".join(f"`{c}` = VALUES(`{c}`)" for c in non_pk) if non_pk else f"`{pk_cols[0]}` = `{pk_cols[0]}`"
-                    sql = f"INSERT INTO {table} ({col_sql}) VALUES ({placeholders}) ON DUPLICATE KEY UPDATE {upd}"
-                else:
-                    sql = f"INSERT OR REPLACE INTO {table} ({col_sql}) VALUES ({placeholders})"
-                for r in rows:
-                    db.execute(sql, tuple(r[c] for c in cols))
-
-            # RSVP: gộp theo updated_at mới hơn (hoặc nạp lại toàn bộ nếu thay_the)
-            try:
-                rsvp_cols = ("event_id", "discord_id", "status", "note", "updated_at", "mode")
-                rsvp_rows = src_conn.execute(
-                    "SELECT event_id, discord_id, status, note, updated_at, mode FROM rsvp"
-                ).fetchall()
-            except sqlite3.OperationalError:
-                rsvp_rows = []
-            for r in rsvp_rows:
-                vals = tuple(r[c] for c in rsvp_cols)
-                if db.is_mysql:
-                    db.execute(
-                        """
-                        INSERT INTO rsvp (event_id, discord_id, status, note, updated_at, mode)
-                        VALUES (?, ?, ?, ?, ?, ?)
-                        ON DUPLICATE KEY UPDATE
-                            status = IF(VALUES(updated_at) >= updated_at, VALUES(status), status),
-                            note = IF(VALUES(updated_at) >= updated_at, VALUES(note), note),
-                            mode = IF(VALUES(updated_at) >= updated_at, VALUES(mode), IF(mode = '', VALUES(mode), mode)),
-                            updated_at = GREATEST(updated_at, VALUES(updated_at))
-                        """,
-                        vals,
-                    )
-                else:
-                    db.execute(
-                        """
-                        INSERT INTO rsvp (event_id, discord_id, status, note, updated_at, mode)
-                        VALUES (?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(event_id, discord_id) DO UPDATE SET
-                            status = excluded.status,
-                            note = excluded.note,
-                            mode = CASE WHEN excluded.mode != '' THEN excluded.mode ELSE rsvp.mode END,
-                            updated_at = excluded.updated_at
-                        WHERE excluded.updated_at >= rsvp.updated_at
-                        """,
-                        vals,
-                    )
-
-            # Lịch sử quay thưởng: chỉ bổ sung lượt chưa có (tôn trọng trigger không sửa/xóa)
-            try:
-                lot_cols = ("id", "event_id", "event_title", "drawn_at", "drawn_by", "num_cards", "categories", "pool", "winners")
-                lot_rows = src_conn.execute(
-                    "SELECT id, event_id, event_title, drawn_at, drawn_by, num_cards, categories, pool, winners FROM lottery_draws"
-                ).fetchall()
-            except sqlite3.OperationalError:
-                lot_rows = []
-            for r in lot_rows:
-                vals = [r[c] for c in lot_cols]
-                if db.is_mysql and vals[1] == 0:
-                    vals[1] = None
-                ins_kw = "INSERT IGNORE" if db.is_mysql else "INSERT OR IGNORE"
-                db.execute(
-                    f"{ins_kw} INTO lottery_draws (id, event_id, event_title, drawn_at, drawn_by, num_cards, categories, pool, winners) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    tuple(vals),
-                )
-
-            db.commit()
+            _import_sqlite_db(src_conn, mode=mode)
         finally:
             src_conn.close()
     finally:
