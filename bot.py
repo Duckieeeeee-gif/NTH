@@ -515,6 +515,46 @@ if db.is_mysql:
         except Exception:
             pass
     db.commit()
+
+    if os.path.exists("players.db"):
+        has_data = (
+            db.execute("SELECT COUNT(*) FROM members").fetchone()[0]
+            or db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+            or db.execute("SELECT COUNT(*) FROM settings").fetchone()[0]
+        )
+        if not has_data:
+            src_conn = sqlite3.connect("file:players.db?mode=ro", uri=True)
+            src_conn.row_factory = sqlite3.Row
+            try:
+                seed_tables = (
+                    ("members", ("ign", "power", "clazz", "level", "discord_id", "ntk_partner", "updated_at")),
+                    ("events", ("id", "title", "start_ts", "duration", "capacity", "channel_id", "message_id", "started", "closed", "reminded")),
+                    ("rsvp", ("event_id", "discord_id", "status", "note", "updated_at", "mode")),
+                    ("settings", ("key", "value")),
+                    ("pending_requests", ("id", "discord_id", "ign", "clazz", "power", "level", "created_at")),
+                    ("discord_names", ("discord_id", "username", "display_name", "updated_at")),
+                    ("lottery_draws", ("id", "event_id", "event_title", "drawn_at", "drawn_by", "num_cards", "categories", "pool", "winners")),
+                    ("maintenance", ("id", "title", "note", "start_ts", "end_ts", "done", "cancelled", "extended", "tag_role_id", "channel_id", "message_id", "last_render", "created_by")),
+                )
+                for table, cols in seed_tables:
+                    col_sql = ", ".join(f"`{c}`" for c in cols)
+                    placeholders = ", ".join("?" for _ in cols)
+                    try:
+                        src_rows = src_conn.execute(f"SELECT {col_sql} FROM {table}").fetchall()
+                    except sqlite3.OperationalError:
+                        continue
+                    for sr in src_rows:
+                        vals = [sr[c] for c in cols]
+                        if table == "lottery_draws" and vals[1] == 0:
+                            vals[1] = None
+                        db.execute(
+                            f"INSERT IGNORE INTO {table} ({col_sql}) VALUES ({placeholders})",
+                            tuple(vals),
+                        )
+                db.commit()
+                print("✅ Đã đồng bộ dữ liệu ban đầu từ players.db sang JawsDB.")
+            finally:
+                src_conn.close()
 else:
     db.execute(
         """
@@ -4280,6 +4320,7 @@ async def event_ticker():
     gio="Giờ bắt đầu theo giờ VN (Mặc định: 20:00)",
     si_so="Số slot chính thức tối đa (Mặc định: 60)",
     thoi_luong="Thời lượng tính bằng phút (Mặc định: 60)",
+    sao_chep_tu="Sao chép danh sách đã báo danh (Tham gia/Dự bị/Vắng/PVP/PVE) từ bảng cũ",
 )
 @app_commands.default_permissions(manage_guild=True)
 @app_commands.guild_only()
@@ -4290,7 +4331,21 @@ async def sukien(
     gio: str = "20:00",
     si_so: app_commands.Range[int, 1, 500] = 60,
     thoi_luong: app_commands.Range[int, 1, 600] = 60,
+    sao_chep_tu: int = None,
 ):
+    src_rsvps = []
+    if sao_chep_tu is not None:
+        src_ev = db.execute("SELECT id FROM events WHERE id = ?", (sao_chep_tu,)).fetchone()
+        if not src_ev:
+            await interaction.response.send_message(
+                "❌ Không tìm thấy sự kiện nguồn để sao chép.", ephemeral=True
+            )
+            return
+        src_rsvps = db.execute(
+            "SELECT discord_id, status, note, updated_at, mode FROM rsvp WHERE event_id = ?",
+            (sao_chep_tu,),
+        ).fetchall()
+
     default_sat = next_saturday_20h()
     try:
         if ngay:
@@ -4317,8 +4372,13 @@ async def sukien(
         "INSERT INTO events (title, start_ts, duration, capacity) VALUES (?, ?, ?, ?)",
         (ten, int(start.timestamp()), thoi_luong, si_so),
     )
-    db.commit()
     eid = cur.lastrowid
+    for r in src_rsvps:
+        db.execute(
+            "INSERT INTO rsvp (event_id, discord_id, status, note, updated_at, mode) VALUES (?, ?, ?, ?, ?, ?)",
+            (eid, r["discord_id"], r["status"], r["note"], r["updated_at"], r["mode"]),
+        )
+    db.commit()
 
     await interaction.response.send_message(view=EventLayout(eid))
     msg = await interaction.original_response()
@@ -4327,6 +4387,124 @@ async def sukien(
         (msg.channel.id, msg.id, eid),
     )
     db.commit()
+    bot.add_view(EventLayout(eid), message_id=msg.id)
+
+
+def _event_autocomplete_choices(current: str) -> list[app_commands.Choice[int]]:
+    rows = db.execute(
+        """
+        SELECT e.id, e.title, e.start_ts, e.closed, COUNT(r.discord_id) AS cnt
+        FROM events e
+        LEFT JOIN rsvp r ON r.event_id = e.id
+        GROUP BY e.id, e.title, e.start_ts, e.closed
+        ORDER BY e.start_ts DESC, e.id DESC
+        LIMIT 25
+        """
+    ).fetchall()
+    out = []
+    for r in rows:
+        d = datetime.fromtimestamp(r["start_ts"], VN).strftime("%d/%m")
+        flag = "🔒" if r["closed"] else "🟢"
+        label = f"{flag} #{r['id']} · {r['title']} · {d} ({r['cnt']} lượt)"
+        if current and current.lower() not in label.lower():
+            continue
+        out.append(app_commands.Choice(name=label[:100], value=r["id"]))
+    return out
+
+
+@sukien.autocomplete("sao_chep_tu")
+async def sukien_copy_autocomplete(interaction: discord.Interaction, current: str):
+    return _event_autocomplete_choices(current)
+
+
+@bot.tree.command(
+    name="danglai_sukien",
+    description="(Admin) Đăng lại bảng Bang Chiến thành tin nhắn mới nhưng vẫn giữ nguyên người đã báo danh",
+)
+@app_commands.describe(
+    su_kien="Chọn bảng sự kiện cần đăng lại (Bỏ trống = bảng mới nhất đang mở)",
+    xoa_bang_cu="Tự động xóa tin nhắn bảng cũ sau khi đăng bảng mới (Mặc định: Có)",
+    ten="Đổi tên sự kiện (Bỏ trống = giữ nguyên)",
+    ngay="Đổi ngày: dd/mm/yyyy hoặc dd/mm (Bỏ trống = giữ nguyên)",
+    gio="Đổi giờ bắt đầu HH:MM (Bỏ trống = giữ nguyên)",
+    si_so="Đổi số slot chính thức (Bỏ trống = giữ nguyên)",
+    thoi_luong="Đổi thời lượng phút (Bỏ trống = giữ nguyên)",
+)
+@app_commands.default_permissions(manage_guild=True)
+@app_commands.guild_only()
+async def danglai_sukien(
+    interaction: discord.Interaction,
+    su_kien: int = None,
+    xoa_bang_cu: bool = True,
+    ten: str = None,
+    ngay: str = None,
+    gio: str = None,
+    si_so: app_commands.Range[int, 1, 500] = None,
+    thoi_luong: app_commands.Range[int, 1, 600] = None,
+):
+    if su_kien is None:
+        ev = db.execute(
+            "SELECT * FROM events ORDER BY closed ASC, start_ts DESC, id DESC LIMIT 1"
+        ).fetchone()
+    else:
+        ev = db.execute("SELECT * FROM events WHERE id = ?", (su_kien,)).fetchone()
+    if not ev:
+        await interaction.response.send_message("❌ Không tìm thấy sự kiện để đăng lại.", ephemeral=True)
+        return
+
+    old_dt = datetime.fromtimestamp(ev["start_ts"], VN)
+    try:
+        if ngay:
+            try:
+                d = datetime.strptime(ngay.strip(), "%d/%m/%Y").date()
+            except ValueError:
+                d = datetime.strptime(ngay.strip(), "%d/%m").replace(year=old_dt.year).date()
+        else:
+            d = old_dt.date()
+        t = datetime.strptime(gio.strip(), "%H:%M").time() if gio else old_dt.time()
+        new_start_ts = int(datetime.combine(d, t, tzinfo=VN).timestamp())
+    except ValueError:
+        await interaction.response.send_message(
+            "❌ Sai định dạng thời gian! Ví dụ ngày: `05/12/2026` hoặc `05/12`, giờ: `20:00`.",
+            ephemeral=True,
+        )
+        return
+
+    eid = ev["id"]
+    new_title = ten.strip() if ten else ev["title"]
+    new_duration = thoi_luong if thoi_luong is not None else ev["duration"]
+    new_capacity = si_so if si_so is not None else ev["capacity"]
+
+    db.execute(
+        "UPDATE events SET title = ?, start_ts = ?, duration = ?, capacity = ? WHERE id = ?",
+        (new_title, new_start_ts, new_duration, new_capacity, eid),
+    )
+    db.commit()
+
+    old_channel_id = ev["channel_id"]
+    old_message_id = ev["message_id"]
+    disabled = bool(ev["closed"])
+
+    await interaction.response.send_message(view=EventLayout(eid, disabled=disabled))
+    msg = await interaction.original_response()
+    db.execute(
+        "UPDATE events SET channel_id = ?, message_id = ? WHERE id = ?",
+        (msg.channel.id, msg.id, eid),
+    )
+    db.commit()
+    bot.add_view(EventLayout(eid, disabled=disabled), message_id=msg.id)
+
+    if xoa_bang_cu and old_channel_id and old_message_id and old_message_id != msg.id:
+        try:
+            old_ch = bot.get_channel(old_channel_id) or await bot.fetch_channel(old_channel_id)
+            await old_ch.get_partial_message(old_message_id).delete()
+        except (discord.HTTPException, AttributeError):
+            pass
+
+
+@danglai_sukien.autocomplete("su_kien")
+async def danglai_sukien_autocomplete(interaction: discord.Interaction, current: str):
+    return _event_autocomplete_choices(current)
 
 
 @bot.tree.command(name="huysukien", description="(Admin) Hủy và xóa một bảng sự kiện Bang Chiến")
@@ -5309,6 +5487,7 @@ HELP_SECTIONS = [
     ]),
     ("war", "⚔️ Bang Chiến", 0xE74C3C, [
         ("sukien", "Đăng bảng điểm danh (Tham gia · Dự bị · Vắng · PVP/PVE)"),
+        ("danglai_sukien", "Đăng lại bảng Bang Chiến mới nhưng vẫn giữ nguyên người đã báo danh"),
         ("huysukien", "Xóa một bảng Bang Chiến"),
         ("quay_thuong", "Quay thẻ tháng sau trận thắng"),
     ]),
