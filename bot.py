@@ -2,6 +2,8 @@ import asyncio
 import csv
 import io
 import json
+import logging
+from logging.handlers import RotatingFileHandler
 import os
 import re
 import secrets
@@ -249,6 +251,125 @@ class DBWrapper:
 
     def commit(self):
         self._conn.commit()
+
+    def backup(self, dst: sqlite3.Connection):
+        if not self.is_mysql:
+            self._conn.backup(dst)
+            return
+        for ddl in (
+            """
+            CREATE TABLE IF NOT EXISTS members (
+                ign         TEXT PRIMARY KEY COLLATE NOCASE,
+                power       INTEGER NOT NULL DEFAULT 0,
+                clazz       TEXT NOT NULL DEFAULT '?',
+                level       INTEGER NOT NULL DEFAULT 1,
+                discord_id  INTEGER,
+                ntk_partner TEXT,
+                updated_at  TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS events (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                title      TEXT NOT NULL,
+                start_ts   INTEGER NOT NULL,
+                duration   INTEGER NOT NULL DEFAULT 60,
+                capacity   INTEGER NOT NULL DEFAULT 60,
+                channel_id INTEGER,
+                message_id INTEGER,
+                started    INTEGER NOT NULL DEFAULT 0,
+                closed     INTEGER NOT NULL DEFAULT 0,
+                reminded   INTEGER NOT NULL DEFAULT 0
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS rsvp (
+                event_id   INTEGER NOT NULL,
+                discord_id INTEGER NOT NULL,
+                status     TEXT NOT NULL,
+                note       TEXT NOT NULL DEFAULT '',
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                mode       TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (event_id, discord_id)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS settings (
+                `key`   TEXT PRIMARY KEY,
+                `value` TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS pending_requests (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                discord_id INTEGER NOT NULL,
+                ign        TEXT NOT NULL,
+                clazz      TEXT NOT NULL,
+                power      INTEGER NOT NULL DEFAULT 0,
+                level      INTEGER NOT NULL DEFAULT 69,
+                created_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS discord_names (
+                discord_id   INTEGER PRIMARY KEY,
+                username     TEXT NOT NULL DEFAULT '',
+                display_name TEXT NOT NULL DEFAULT '',
+                updated_at   INTEGER NOT NULL DEFAULT 0
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS lottery_draws (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_id    INTEGER,
+                event_title TEXT NOT NULL DEFAULT '',
+                drawn_at    INTEGER NOT NULL,
+                drawn_by    INTEGER NOT NULL,
+                num_cards   INTEGER NOT NULL,
+                categories  TEXT NOT NULL,
+                pool        TEXT NOT NULL,
+                winners     TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS maintenance (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                title       TEXT NOT NULL,
+                note        TEXT NOT NULL DEFAULT '',
+                start_ts    INTEGER NOT NULL,
+                end_ts      INTEGER NOT NULL,
+                done        INTEGER NOT NULL DEFAULT 0,
+                cancelled   INTEGER NOT NULL DEFAULT 0,
+                extended    INTEGER NOT NULL DEFAULT 0,
+                tag_role_id INTEGER,
+                channel_id  INTEGER,
+                message_id  INTEGER,
+                last_render TEXT NOT NULL DEFAULT '',
+                created_by  INTEGER
+            )
+            """,
+        ):
+            dst.execute(ddl)
+        tables = (
+            ("members", ("ign", "power", "clazz", "level", "discord_id", "ntk_partner", "updated_at")),
+            ("events", ("id", "title", "start_ts", "duration", "capacity", "channel_id", "message_id", "started", "closed", "reminded")),
+            ("rsvp", ("event_id", "discord_id", "status", "note", "updated_at", "mode")),
+            ("settings", ("key", "value")),
+            ("pending_requests", ("id", "discord_id", "ign", "clazz", "power", "level", "created_at")),
+            ("discord_names", ("discord_id", "username", "display_name", "updated_at")),
+            ("lottery_draws", ("id", "event_id", "event_title", "drawn_at", "drawn_by", "num_cards", "categories", "pool", "winners")),
+            ("maintenance", ("id", "title", "note", "start_ts", "end_ts", "done", "cancelled", "extended", "tag_role_id", "channel_id", "message_id", "last_render", "created_by")),
+        )
+        for table, cols in tables:
+            col_sql = ", ".join(f"`{c}`" for c in cols)
+            rows = self.execute(f"SELECT {col_sql} FROM {table}").fetchall()
+            if rows:
+                placeholders = ", ".join("?" for _ in cols)
+                dst.executemany(
+                    f"INSERT OR REPLACE INTO {table} ({col_sql}) VALUES ({placeholders})",
+                    [tuple(r[c] for c in cols) for r in rows],
+                )
+        dst.commit()
 
 
 db = DBWrapper()
@@ -2256,15 +2377,18 @@ class Bot(discord.Client):
             await self.tree.sync()
         else:
             synced = await self.tree.sync()
+        self.tree._synced_cache = synced
         print(f"✅ Đã đồng bộ {len(synced)} lệnh lên Discord: " + ", ".join(sorted(c.name for c in synced)))
 
         self.add_view(WelcomeGuildLayout())
 
         rows = db.execute(
-            "SELECT id, message_id FROM events WHERE closed = 0 AND message_id IS NOT NULL"
+            "SELECT id, message_id, closed FROM events WHERE message_id IS NOT NULL "
+            "AND start_ts >= ?",
+            (int(time.time()) - 60 * 86400,),
         ).fetchall()
         for r in rows:
-            self.add_view(EventLayout(r["id"]), message_id=r["message_id"])
+            self.add_view(EventLayout(r["id"], disabled=bool(r["closed"])), message_id=r["message_id"])
 
         if not event_ticker.is_running():
             event_ticker.start()
@@ -2278,6 +2402,14 @@ bot = Bot()
 @bot.event
 async def on_ready():
     print(f"✅ Đã đăng nhập thành công: {bot.user}")
+    log.info("Bot online: %s", bot.user)
+    try:
+        await bot.change_presence(
+            status=discord.Status.online,
+            activity=discord.Game(name="⚔️ Bang Chiến · /huongdan"),
+        )
+    except discord.HTTPException:
+        pass
 
 
 @bot.event
@@ -4111,6 +4243,7 @@ async def event_ticker():
         if get_setting("last_sun_dm_week", "") != week_key:
             ok, _ = await send_sunday_dm_prompt()
             if ok:
+                await send_backup_to_admin()
                 set_setting("last_sun_dm_week", week_key)
 
     # Mỗi ngày (từ 05:00) tự quét & sửa role môn phái cho mọi người đã báo danh
@@ -4126,6 +4259,7 @@ async def event_ticker():
         if get_setting("last_sun_dm_week", "") != prev_key:
             ok, _ = await send_sunday_dm_prompt()
             if ok:
+                await send_backup_to_admin()
                 set_setting("last_sun_dm_week", prev_key)
 
     mon_target = get_setting("report_hour_mon", "08:00")
@@ -5011,6 +5145,248 @@ async def doiphai_autocomplete(interaction: discord.Interaction, current: str):
         for r in rows
         if not key or key in fold(r["ign"])
     ][:25]
+
+
+# =====================================================
+#   NHẬT KÝ LỖI · XỬ LÝ LỖI CHUNG · SAO LƯU · HƯỚNG DẪN
+# =====================================================
+log = logging.getLogger("nthbot")
+if not log.handlers:
+    _fh = RotatingFileHandler("bot.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8")
+    _fh.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+    log.addHandler(_fh)
+    log.setLevel(logging.INFO)
+
+BRAND_FOOTER = "-# ⚔️ Nghịch Thủy Hàn · Bang hội"
+
+
+async def send_friendly_error(interaction: discord.Interaction, where: str, error: Exception):
+    """Ghi lỗi vào bot.log và báo cho người bấm một thông báo dễ hiểu (thay vì 'didn't respond')."""
+    log.error("Lỗi ở %s (user %s): %r", where, getattr(interaction.user, "id", "?"), error, exc_info=error)
+    view = simple_layout(
+        "## ⚠️ Có lỗi nhỏ xảy ra\n"
+        "Bot chưa xử lý được thao tác này. Bạn thử lại sau ít phút nhé.\n"
+        "-# Nếu lỗi lặp lại, báo Quản trị viên kèm thời điểm bấm (lỗi đã được ghi vào nhật ký bot).",
+        0xE67E22,
+        timeout=60,
+    )
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(view=view, ephemeral=True)
+        else:
+            await interaction.response.send_message(view=view, ephemeral=True)
+    except discord.HTTPException:
+        pass
+
+
+@bot.tree.error
+async def _on_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
+    if isinstance(error, app_commands.MissingPermissions):
+        msg = "🔒 Lệnh này chỉ dành cho Quản trị viên."
+    elif isinstance(error, app_commands.NoPrivateMessage):
+        msg = "ℹ️ Lệnh này chỉ dùng được trong server, không dùng trong tin nhắn riêng."
+    elif isinstance(error, app_commands.CommandOnCooldown):
+        msg = f"⏳ Bạn thao tác hơi nhanh, thử lại sau {error.retry_after:.0f} giây nhé."
+    else:
+        await send_friendly_error(interaction, f"/{getattr(interaction.command, 'name', '?')}", getattr(error, "original", error))
+        return
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(msg, ephemeral=True)
+        else:
+            await interaction.response.send_message(msg, ephemeral=True)
+    except discord.HTTPException:
+        pass
+
+
+async def _view_on_error(self, interaction: discord.Interaction, error: Exception, item):
+    await send_friendly_error(interaction, f"{type(self).__name__}/{getattr(item, 'custom_id', '?')}", error)
+
+
+async def _modal_on_error(self, interaction: discord.Interaction, error: Exception):
+    await send_friendly_error(interaction, type(self).__name__, error)
+
+
+for _cls in (getattr(discord.ui, "View", None), getattr(discord.ui, "LayoutView", None)):
+    if _cls is not None:
+        _cls.on_error = _view_on_error
+discord.ui.Modal.on_error = _modal_on_error
+
+
+@bot.event
+async def on_interaction(interaction: discord.Interaction):
+    """Nút của bảng Bang Chiến mà bot không có dữ liệu (vd: tạo khi bot chạy ở máy khác) -> báo rõ thay vì im lặng."""
+    if interaction.type != discord.InteractionType.component:
+        return
+    cid = (interaction.data or {}).get("custom_id", "")
+    m = re.fullmatch(r"ev:(\d+):\w+", cid)
+    if not m:
+        return
+    if db.execute("SELECT 1 FROM events WHERE id = ?", (int(m.group(1)),)).fetchone():
+        return  # bot có dữ liệu -> nút xử lý bình thường
+    try:
+        await interaction.response.send_message(
+            view=simple_layout(
+                "## 🗂️ Bảng này không còn dữ liệu\n"
+                f"Bot không tìm thấy **Sự kiện #{m.group(1)}** trong dữ liệu hiện tại "
+                "(có thể bảng được tạo khi bot chạy ở máy khác, hoặc đã bị xóa).\n"
+                "-# Nhờ Quản trị viên đăng bảng mới bằng `/sukien`.",
+                0x95A5A6,
+                timeout=60,
+            ),
+            ephemeral=True,
+        )
+    except discord.HTTPException:
+        pass
+
+
+def make_backup_file() -> discord.File:
+    """Chụp nhanh toàn bộ dữ liệu bot (an toàn ngay cả khi bot đang chạy)."""
+    stamp = datetime.now(VN).strftime("%Y%m%d_%H%M")
+    buf_path = f"players_backup_{stamp}.db"
+    dst = sqlite3.connect(buf_path)
+    try:
+        db.backup(dst)
+    finally:
+        dst.close()
+    with open(buf_path, "rb") as f:
+        data = f.read()
+    try:
+        os.remove(buf_path)
+    except OSError:
+        pass
+    return discord.File(io.BytesIO(data), filename=buf_path)
+
+
+async def send_backup_to_admin(reason: str = "Sao lưu tự động hằng tuần") -> bool:
+    admin_id = get_setting("admin_id", "")
+    if not admin_id:
+        return False
+    try:
+        user = bot.get_user(int(admin_id)) or await bot.fetch_user(int(admin_id))
+        await user.send(
+            content=(
+                f"💾 **{reason}** · <t:{int(time.time())}:F>\n"
+                "-# Giữ file này cẩn thận. Muốn khôi phục: tắt bot, đổi tên file thành `players.db`, "
+                "chép vào thư mục NTH_BOT rồi chạy lại bot."
+            ),
+            file=make_backup_file(),
+        )
+        set_setting("last_backup_ts", str(int(time.time())))
+        return True
+    except (discord.HTTPException, OSError, sqlite3.Error, *DBOperationalError) as e:
+        log.error("Không gửi được bản sao lưu: %r", e)
+        return False
+
+
+@bot.tree.command(name="saoluu", description="(Admin) Tải ngay bản sao lưu toàn bộ dữ liệu bot (players.db)")
+@app_commands.default_permissions(manage_guild=True)
+async def saoluu(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    last = get_setting("last_backup_ts", "")
+    note = f"\n-# Lần sao lưu tự động gần nhất: <t:{last}:R>" if last else ""
+    await interaction.followup.send(
+        content=(
+            "💾 **Bản sao lưu dữ liệu bot**\n"
+            "Gồm danh sách bang, báo danh, sự kiện, PVP/PVE, lịch sử quay thưởng và cài đặt."
+            + note
+        ),
+        file=make_backup_file(),
+        ephemeral=True,
+    )
+    set_setting("last_backup_ts", str(int(time.time())))
+
+
+HELP_SECTIONS = [
+    ("member", "👤 Thành viên", 0x2ECC71, [
+        ("baodanh", "Chọn nhân vật của bạn trong danh sách bang để nhận role"),
+        ("huybaodanh", "Hủy liên kết khi lỡ chọn nhầm nhân vật"),
+        ("doiphai", "Đổi môn phái, bot tự đổi role phái"),
+        ("tracuu", "Xem thẻ hồ sơ, lực chiến và thứ hạng"),
+        ("danhsach", "Danh sách bang: lọc phái, sắp xếp, xem Discord"),
+        ("chuabaodanh", "Ai trong bang chưa báo danh"),
+        ("lich_su_quay", "Lịch sử quay thẻ tháng"),
+    ]),
+    ("war", "⚔️ Bang Chiến", 0xE74C3C, [
+        ("sukien", "Đăng bảng điểm danh (Tham gia · Dự bị · Vắng · PVP/PVE)"),
+        ("huysukien", "Xóa một bảng Bang Chiến"),
+        ("quay_thuong", "Quay thẻ tháng sau trận thắng"),
+    ]),
+    ("admin", "🛠️ Quản lý bang", 0x3498DB, [
+        ("nhap", "Nhập file CSV danh sách bang (tự phát hiện người mới / rời bang)"),
+        ("xuat_csv", "Xuất danh sách bang ra CSV"),
+        ("gan_nhanvat", "Gán nhân vật cho một tài khoản Discord"),
+        ("xoa", "Xóa một nhân vật khỏi danh sách"),
+        ("xu_ly_roi_bang", "Hạ quyền người đã rời bang (role Kẻ lạ mặt)"),
+        ("tao_role_phai", "Tạo & đồng bộ role môn phái"),
+        ("bang_chaomung", "Đăng bảng chào mừng nhận role"),
+    ]),
+    ("system", "⚙️ Hệ thống", 0x9B59B6, [
+        ("baotri", "Thông báo bảo trì có thanh tiến độ"),
+        ("baotri_quanly", "Gia hạn / hoàn tất / hủy bảo trì"),
+        ("cauhinh_tudong", "Cài DM xin file Chủ Nhật & báo cáo Thứ 2"),
+        ("test_tudong", "Chạy thử các tính năng tự động"),
+        ("saoluu", "Tải bản sao lưu dữ liệu bot"),
+    ]),
+]
+ADMIN_SECTIONS = {"war", "admin", "system"}
+
+
+class HelpLayout(discord.ui.LayoutView):
+    def __init__(self, is_admin: bool, section: str = "member"):
+        super().__init__(timeout=300)
+        self.is_admin, self.section = is_admin, section
+        self.build()
+
+    def build(self):
+        self.clear_items()
+        cmd_ids = {c.name: c.id for c in getattr(bot.tree, "_synced_cache", [])}
+        sections = [s for s in HELP_SECTIONS if self.is_admin or s[0] not in ADMIN_SECTIONS]
+        key, title, color, items = next((s for s in sections if s[0] == self.section), sections[0])
+
+        box = discord.ui.Container(accent_colour=discord.Colour(color))
+        box.add_item(discord.ui.TextDisplay(
+            f"## 📖 Hướng Dẫn Bot Bang Hội\n### {title}"
+        ))
+        lines = []
+        for name, desc in items:
+            cid = cmd_ids.get(name)
+            mention = f"</{name}:{cid}>" if cid else f"`/{name}`"
+            lines.append(f"{mention}\n-# {desc}")
+        box.add_item(discord.ui.TextDisplay("\n".join(lines)))
+        if key == "member":
+            box.add_item(discord.ui.Separator())
+            box.add_item(discord.ui.TextDisplay(
+                "💡 **Mẹo:** trên bảng Bang Chiến, bấm **Tham gia** hoặc **PVP/PVE** là xong. "
+                "Chưa báo danh thì bot sẽ tự mở màn chọn nhân vật cho bạn."
+            ))
+
+        if len(sections) > 1:
+            row = discord.ui.ActionRow()
+            for k, t, _c, _i in sections:
+                emoji, label = t.split(" ", 1)
+                b = discord.ui.Button(
+                    label=label, emoji=emoji,
+                    style=discord.ButtonStyle.primary if k == key else discord.ButtonStyle.secondary,
+                )
+                b.callback = self._go(k)
+                row.add_item(b)
+            box.add_item(row)
+        box.add_item(discord.ui.TextDisplay(BRAND_FOOTER + " · Bấm vào tên lệnh để dùng ngay"))
+        self.add_item(box)
+
+    def _go(self, k):
+        async def cb(interaction: discord.Interaction):
+            self.section = k
+            self.build()
+            await interaction.response.edit_message(view=self)
+        return cb
+
+
+@bot.tree.command(name="huongdan", description="Xem hướng dẫn và toàn bộ lệnh của bot bang hội")
+async def huongdan(interaction: discord.Interaction):
+    is_admin = bool(interaction.guild and interaction.permissions.manage_guild)
+    await interaction.response.send_message(view=HelpLayout(is_admin), ephemeral=True)
 
 
 if not TOKEN:

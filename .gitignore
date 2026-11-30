@@ -4,3 +4,4 @@ __pycache__/
 *.py[cod]
 players.db-shm
 players.db-wal
+bot.log*
