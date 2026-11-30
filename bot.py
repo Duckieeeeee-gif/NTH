@@ -5484,7 +5484,8 @@ async def send_backup_to_admin(reason: str = "Sao lưu tự động hằng tuầ
 async def saoluu(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
     last = get_setting("last_backup_ts", "")
-    note = f"\n-# Lần sao lưu tự động gần nhất: <t:{last}:R>" if last else ""
+    backend = "JawsDB Maria/MySQL" if db.is_mysql else "SQLite (players.db)"
+    note = f"\n-# DB đang chạy: `{backend}`" + (f" · Sao lưu tự động gần nhất: <t:{last}:R>" if last else "")
     await interaction.followup.send(
         content=(
             "💾 **Bản sao lưu dữ liệu bot**\n"
@@ -5495,6 +5496,168 @@ async def saoluu(interaction: discord.Interaction):
         ephemeral=True,
     )
     set_setting("last_backup_ts", str(int(time.time())))
+
+
+@bot.tree.command(
+    name="phuchoi_db",
+    description="(Admin) Nạp lại dữ liệu từ players.db trong repo hoặc file .db sao lưu lên DB đang chạy",
+)
+@app_commands.describe(
+    file="File .db từ /saoluu (Bỏ trống = nạp từ players.db có sẵn trên server/repo)",
+    che_do="Cách nạp dữ liệu (Mặc định: Gộp giữ cả dữ liệu mới nhất)",
+)
+@app_commands.choices(
+    che_do=[
+        app_commands.Choice(name="Gộp (giữ dữ liệu mới nhất trên Discord + thêm từ file .db)", value="gop"),
+        app_commands.Choice(name="Thay thế toàn bộ từ file .db", value="thay_the"),
+    ]
+)
+@app_commands.default_permissions(manage_guild=True)
+async def phuchoi_db(
+    interaction: discord.Interaction,
+    file: discord.Attachment = None,
+    che_do: app_commands.Choice[str] = None,
+):
+    await interaction.response.defer(ephemeral=True)
+    mode = che_do.value if che_do else "gop"
+    tmp_path = None
+    try:
+        if file is not None:
+            if file.size > 20 * 1024 * 1024:
+                await interaction.followup.send("❌ File quá lớn (tối đa 20MB).", ephemeral=True)
+                return
+            data = await file.read()
+            tmp_path = f"restore_tmp_{int(time.time())}_{secrets.token_hex(4)}.db"
+            with open(tmp_path, "wb") as f:
+                f.write(data)
+            src_conn = sqlite3.connect(tmp_path)
+        else:
+            if not os.path.exists("players.db"):
+                await interaction.followup.send(
+                    "❌ Không tìm thấy file `players.db` trên server. Hãy đính kèm file `.db` vào lệnh.",
+                    ephemeral=True,
+                )
+                return
+            src_conn = sqlite3.connect("file:players.db?mode=ro", uri=True)
+        src_conn.row_factory = sqlite3.Row
+
+        try:
+            if mode == "thay_the":
+                for tbl in ("rsvp", "events", "members", "settings", "pending_requests", "discord_names", "maintenance"):
+                    db.execute(f"DELETE FROM {tbl}")
+
+            table_specs = (
+                ("members", ("ign", "power", "clazz", "level", "discord_id", "ntk_partner", "updated_at"), ("ign",)),
+                ("events", ("id", "title", "start_ts", "duration", "capacity", "channel_id", "message_id", "started", "closed", "reminded"), ("id",)),
+                ("settings", ("key", "value"), ("key",)),
+                ("pending_requests", ("id", "discord_id", "ign", "clazz", "power", "level", "created_at"), ("id",)),
+                ("discord_names", ("discord_id", "username", "display_name", "updated_at"), ("discord_id",)),
+                ("maintenance", ("id", "title", "note", "start_ts", "end_ts", "done", "cancelled", "extended", "tag_role_id", "channel_id", "message_id", "last_render", "created_by"), ("id",)),
+            )
+            for table, cols, pk_cols in table_specs:
+                col_sql = ", ".join(f"`{c}`" for c in cols)
+                placeholders = ", ".join("?" for _ in cols)
+                try:
+                    rows = src_conn.execute(f"SELECT {col_sql} FROM {table}").fetchall()
+                except sqlite3.OperationalError:
+                    continue
+                if not rows:
+                    continue
+                if db.is_mysql:
+                    non_pk = [c for c in cols if c not in pk_cols]
+                    upd = ", ".join(f"`{c}` = VALUES(`{c}`)" for c in non_pk) if non_pk else f"`{pk_cols[0]}` = `{pk_cols[0]}`"
+                    sql = f"INSERT INTO {table} ({col_sql}) VALUES ({placeholders}) ON DUPLICATE KEY UPDATE {upd}"
+                else:
+                    sql = f"INSERT OR REPLACE INTO {table} ({col_sql}) VALUES ({placeholders})"
+                for r in rows:
+                    db.execute(sql, tuple(r[c] for c in cols))
+
+            # RSVP: gộp theo updated_at mới hơn (hoặc nạp lại toàn bộ nếu thay_the)
+            try:
+                rsvp_cols = ("event_id", "discord_id", "status", "note", "updated_at", "mode")
+                rsvp_rows = src_conn.execute(
+                    "SELECT event_id, discord_id, status, note, updated_at, mode FROM rsvp"
+                ).fetchall()
+            except sqlite3.OperationalError:
+                rsvp_rows = []
+            for r in rsvp_rows:
+                vals = tuple(r[c] for c in rsvp_cols)
+                if db.is_mysql:
+                    db.execute(
+                        """
+                        INSERT INTO rsvp (event_id, discord_id, status, note, updated_at, mode)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON DUPLICATE KEY UPDATE
+                            status = IF(VALUES(updated_at) >= updated_at, VALUES(status), status),
+                            note = IF(VALUES(updated_at) >= updated_at, VALUES(note), note),
+                            mode = IF(VALUES(updated_at) >= updated_at, VALUES(mode), IF(mode = '', VALUES(mode), mode)),
+                            updated_at = GREATEST(updated_at, VALUES(updated_at))
+                        """,
+                        vals,
+                    )
+                else:
+                    db.execute(
+                        """
+                        INSERT INTO rsvp (event_id, discord_id, status, note, updated_at, mode)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(event_id, discord_id) DO UPDATE SET
+                            status = excluded.status,
+                            note = excluded.note,
+                            mode = CASE WHEN excluded.mode != '' THEN excluded.mode ELSE rsvp.mode END,
+                            updated_at = excluded.updated_at
+                        WHERE excluded.updated_at >= rsvp.updated_at
+                        """,
+                        vals,
+                    )
+
+            # Lịch sử quay thưởng: chỉ bổ sung lượt chưa có (tôn trọng trigger không sửa/xóa)
+            try:
+                lot_cols = ("id", "event_id", "event_title", "drawn_at", "drawn_by", "num_cards", "categories", "pool", "winners")
+                lot_rows = src_conn.execute(
+                    "SELECT id, event_id, event_title, drawn_at, drawn_by, num_cards, categories, pool, winners FROM lottery_draws"
+                ).fetchall()
+            except sqlite3.OperationalError:
+                lot_rows = []
+            for r in lot_rows:
+                vals = [r[c] for c in lot_cols]
+                if db.is_mysql and vals[1] == 0:
+                    vals[1] = None
+                ins_kw = "INSERT IGNORE" if db.is_mysql else "INSERT OR IGNORE"
+                db.execute(
+                    f"{ins_kw} INTO lottery_draws (id, event_id, event_title, drawn_at, drawn_by, num_cards, categories, pool, winners) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    tuple(vals),
+                )
+
+            db.commit()
+        finally:
+            src_conn.close()
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+    # Cập nhật lại các bảng Bang Chiến đang mở trên Discord
+    open_evs = db.execute("SELECT * FROM events WHERE closed = 0 AND message_id IS NOT NULL").fetchall()
+    refreshed = 0
+    for ev in open_evs:
+        bot.add_view(EventLayout(ev["id"], disabled=False))
+        await refresh_message(ev)
+        refreshed += 1
+
+    m_cnt = db.execute("SELECT COUNT(*) FROM members").fetchone()[0]
+    e_cnt = db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    r_cnt = db.execute("SELECT COUNT(*) FROM rsvp").fetchone()[0]
+    backend = "JawsDB Maria/MySQL" if db.is_mysql else "SQLite (players.db)"
+    await interaction.followup.send(
+        f"✅ **Đã đồng bộ dữ liệu ({'Gộp' if mode == 'gop' else 'Thay thế'})**\n"
+        f"- 🗄️ Database đang chạy: `{backend}`\n"
+        f"- 👥 Thành viên: **{m_cnt}** · ⚔️ Sự kiện: **{e_cnt}** · 📝 Lượt báo danh: **{r_cnt}**\n"
+        f"- 🔄 Đã làm mới **{refreshed}** bảng Bang Chiến đang mở trên Discord.",
+        ephemeral=True,
+    )
 
 
 HELP_SECTIONS = [
@@ -5528,6 +5691,7 @@ HELP_SECTIONS = [
         ("cauhinh_tudong", "Cài DM xin file Chủ Nhật & báo cáo Thứ 2"),
         ("test_tudong", "Chạy thử các tính năng tự động"),
         ("saoluu", "Tải bản sao lưu dữ liệu bot"),
+        ("phuchoi_db", "Nạp lại dữ liệu từ players.db hoặc file sao lưu .db"),
     ]),
 ]
 ADMIN_SECTIONS = {"war", "admin", "system"}
