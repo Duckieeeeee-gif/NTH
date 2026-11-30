@@ -2428,7 +2428,7 @@ class Bot(discord.Client):
             (int(time.time()) - 60 * 86400,),
         ).fetchall()
         for r in rows:
-            self.add_view(EventLayout(r["id"], disabled=bool(r["closed"])), message_id=r["message_id"])
+            self.add_view(EventLayout(r["id"], disabled=bool(r["closed"])))
 
         if not event_ticker.is_running():
             event_ticker.start()
@@ -5393,29 +5393,51 @@ discord.ui.Modal.on_error = _modal_on_error
 
 @bot.event
 async def on_interaction(interaction: discord.Interaction):
-    """Nút của bảng Bang Chiến mà bot không có dữ liệu (vd: tạo khi bot chạy ở máy khác) -> báo rõ thay vì im lặng."""
+    """Xử lý dự phòng khi nút không có trong ViewStore (tạo ở máy khác / hết hạn / lệch message_id) để không bị timed out."""
     if interaction.type != discord.InteractionType.component:
         return
     cid = (interaction.data or {}).get("custom_id", "")
-    m = re.fullmatch(r"ev:(\d+):\w+", cid)
-    if not m:
+    m = re.fullmatch(r"ev:(\d+):(\w+)", cid)
+    if m:
+        eid, key = int(m.group(1)), m.group(2)
+        ev = db.execute("SELECT * FROM events WHERE id = ?", (eid,)).fetchone()
+        if not ev:
+            try:
+                await interaction.response.send_message(
+                    view=simple_layout(
+                        "## 🗂️ Bảng này không còn dữ liệu\n"
+                        f"Bot không tìm thấy **Sự kiện #{eid}** trong dữ liệu hiện tại "
+                        "(có thể bảng được tạo khi bot chạy ở máy khác, hoặc đã bị xóa).\n"
+                        "-# Nhờ Quản trị viên đăng bảng mới bằng `/sukien` hoặc `/danglai_sukien`.",
+                        0x95A5A6,
+                        timeout=60,
+                    ),
+                    ephemeral=True,
+                )
+            except discord.HTTPException:
+                pass
+            return
+
+        # Nếu sự kiện có trong DB nhưng chưa kịp đăng ký vào ViewStore (vd: >60 ngày hoặc mới đồng bộ DB)
+        await asyncio.sleep(0.5)
+        if not interaction.response.is_done():
+            try:
+                bot.add_view(EventLayout(eid, disabled=bool(ev["closed"])))
+                await handle_click(interaction, eid, key)
+            except Exception as e:
+                await send_friendly_error(interaction, f"ev:{eid}:{key}", e)
         return
-    if db.execute("SELECT 1 FROM events WHERE id = ?", (int(m.group(1)),)).fetchone():
-        return  # bot có dữ liệu -> nút xử lý bình thường
-    try:
-        await interaction.response.send_message(
-            view=simple_layout(
-                "## 🗂️ Bảng này không còn dữ liệu\n"
-                f"Bot không tìm thấy **Sự kiện #{m.group(1)}** trong dữ liệu hiện tại "
-                "(có thể bảng được tạo khi bot chạy ở máy khác, hoặc đã bị xóa).\n"
-                "-# Nhờ Quản trị viên đăng bảng mới bằng `/sukien`.",
-                0x95A5A6,
-                timeout=60,
-            ),
-            ephemeral=True,
-        )
-    except discord.HTTPException:
-        pass
+
+    # Nút từ menu tạm thời / phiên bot khác (hết hạn sau khi restart hoặc tắt máy cá nhân)
+    await asyncio.sleep(2.0)
+    if not interaction.response.is_done():
+        try:
+            await interaction.response.send_message(
+                "⏳ Bảng thao tác này đã hết hạn hoặc được tạo ở phiên bot khác. Bạn gõ lại lệnh để mở bảng mới nhé!",
+                ephemeral=True,
+            )
+        except discord.HTTPException:
+            pass
 
 
 def make_backup_file() -> discord.File:
