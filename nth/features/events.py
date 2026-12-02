@@ -436,7 +436,7 @@ class EventLayout(discord.ui.LayoutView):
         box.add_item(
             discord.ui.Section(
                 discord.ui.TextDisplay(s["late_line"]),
-                accessory=make_button(event_id, "late", "Đi trễ / Dự bị", discord.ButtonStyle.primary, disabled),
+                accessory=make_button(event_id, "late", "Dự bị", discord.ButtonStyle.primary, disabled),
             )
         )
         box.add_item(
@@ -447,8 +447,8 @@ class EventLayout(discord.ui.LayoutView):
         )
         box.add_item(
             discord.ui.Section(
-                discord.ui.TextDisplay("-# Có Nhất Tuyến Khiên? Chọn tên người đi cùng để được xếp chung đội."),
-                accessory=make_button(event_id, "ntk_ui", "Nhất Tuyến Khiên", discord.ButtonStyle.secondary, disabled),
+                discord.ui.TextDisplay("-# Có **Nhất Tuyến Khiên**? Chọn người đi cùng để xếp chung đội."),
+                accessory=make_button(event_id, "ntk_ui", "Chọn NTK", discord.ButtonStyle.secondary, disabled),
             )
         )
         box.add_item(discord.ui.Separator())
