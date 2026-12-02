@@ -5,7 +5,7 @@ import discord
 from nth.client import bot
 from nth.config import fold, normalize_sect, now, to_int
 from nth.db import db, get_setting, upsert_member, upsert_rsvp
-from nth.services.roles import grant_member_role_and_nick
+from nth.services.roles import grant_member_role_and_nick, sect_options
 from nth.ui.profile import ProfileLayout
 
 
@@ -56,36 +56,71 @@ class SearchNameModal(discord.ui.Modal):
 class RequestJoinModal(discord.ui.Modal):
     """Modal cho người mới vào bang chưa có tên trong file CSV gửi yêu cầu chờ Quản lý duyệt."""
 
-    def __init__(self, event_id: int = None):
+    def __init__(self, event_id: int = None, is_initial: bool = False):
         super().__init__(title="Xin vào bang (Chờ Quản lý duyệt)")
         self.event_id = event_id
-        self.ign_input = discord.ui.TextInput(
-            label="Tên nhân vật chính xác trong game",
-            placeholder="Nhập đúng tên nhân vật của bạn...",
-            min_length=2,
-            max_length=32,
-            required=True,
-        )
-        self.clazz_input = discord.ui.TextInput(
-            label="Môn phái",
-            placeholder="VD: Tố Vấn, Thiết Y, Huyết Hà, Thần Tương, Cửu Linh...",
-            min_length=2,
-            max_length=20,
-            required=True,
-        )
-        self.power_input = discord.ui.TextInput(
-            label="Lực chiến hiện tại",
-            placeholder="VD: 155000",
-            required=True,
-            max_length=10,
-        )
-        self.add_item(self.ign_input)
-        self.add_item(self.clazz_input)
-        self.add_item(self.power_input)
+        self.is_initial = is_initial
+        self.clazz_select = None
+        self.clazz_input = None
+
+        if hasattr(discord.ui, "Label"):
+            self.ign_input = discord.ui.TextInput(
+                custom_id="req_join_ign",
+                placeholder="Nhập đúng tên nhân vật của bạn...",
+                min_length=2,
+                max_length=32,
+                required=True,
+            )
+            self.clazz_select = discord.ui.Select(
+                custom_id="req_join_sect",
+                placeholder="Chọn môn phái của bạn...",
+                options=sect_options(),
+                min_values=1,
+                max_values=1,
+            )
+            self.power_input = discord.ui.TextInput(
+                custom_id="req_join_power",
+                placeholder="VD: 155000",
+                required=True,
+                max_length=10,
+            )
+            self.add_item(discord.ui.Label(text="Tên nhân vật chính xác trong game", component=self.ign_input))
+            self.add_item(discord.ui.Label(text="Môn phái", component=self.clazz_select))
+            self.add_item(discord.ui.Label(text="Lực chiến hiện tại", component=self.power_input))
+        else:
+            self.ign_input = discord.ui.TextInput(
+                label="Tên nhân vật chính xác trong game",
+                placeholder="Nhập đúng tên nhân vật của bạn...",
+                min_length=2,
+                max_length=32,
+                required=True,
+            )
+            self.clazz_input = discord.ui.TextInput(
+                label="Môn phái",
+                placeholder="VD: Tố Vấn, Thiết Y, Huyết Hà, Thần Tương, Cửu Linh...",
+                min_length=2,
+                max_length=20,
+                required=True,
+            )
+            self.power_input = discord.ui.TextInput(
+                label="Lực chiến hiện tại",
+                placeholder="VD: 155000",
+                required=True,
+                max_length=10,
+            )
+            self.add_item(self.ign_input)
+            self.add_item(self.clazz_input)
+            self.add_item(self.power_input)
 
     async def on_submit(self, interaction: discord.Interaction):
         ign = " ".join(self.ign_input.value.split())
-        clazz = normalize_sect(self.clazz_input.value)
+        if self.clazz_select is not None and self.clazz_select.values:
+            raw_clazz = self.clazz_select.values[0]
+        elif self.clazz_input is not None:
+            raw_clazz = self.clazz_input.value
+        else:
+            raw_clazz = ""
+        clazz = normalize_sect(raw_clazz)
         power = to_int(self.power_input.value, 0)
 
         existing = db.execute("SELECT * FROM members WHERE ign = ?", (ign,)).fetchone()
@@ -97,9 +132,11 @@ class RequestJoinModal(discord.ui.Modal):
             db.commit()
             notes = await grant_member_role_and_nick(interaction.guild, interaction.user.id, existing["ign"])
             updated = db.execute("SELECT * FROM members WHERE ign = ?", (existing["ign"],)).fetchone()
-            await interaction.response.edit_message(
-                view=ProfileLayout(updated, header_title="Đã Tìm Thấy & Vào Bang Ngay", extra_notes=notes)
-            )
+            profile = ProfileLayout(updated, header_title="Đã Tìm Thấy & Vào Bang Ngay", extra_notes=notes)
+            if self.is_initial:
+                await interaction.response.send_message(view=profile, ephemeral=True)
+            else:
+                await interaction.response.edit_message(view=profile)
             return
 
         cur = db.execute(
@@ -139,7 +176,10 @@ class RequestJoinModal(discord.ui.Modal):
         )
         view = discord.ui.LayoutView(timeout=180)
         view.add_item(box)
-        await interaction.response.edit_message(view=view)
+        if self.is_initial:
+            await interaction.response.send_message(view=view, ephemeral=True)
+        else:
+            await interaction.response.edit_message(view=view)
 
 
 class AdminApprovalLayout(discord.ui.LayoutView):

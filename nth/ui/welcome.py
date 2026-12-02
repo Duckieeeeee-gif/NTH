@@ -60,7 +60,7 @@ class WelcomeGuildLayout(discord.ui.LayoutView):
     async def on_member_click(self, interaction: discord.Interaction):
         total = db.execute("SELECT COUNT(*) FROM members").fetchone()[0]
         if total == 0:
-            await interaction.response.send_modal(RequestJoinModal())
+            await interaction.response.send_modal(RequestJoinModal(is_initial=True))
             return
         picker = InteractiveMemberPicker(interaction.user.id, mode="baodanh", build_immediately=False)
         await interaction.response.send_modal(SearchNameModal(picker, is_initial=True))
