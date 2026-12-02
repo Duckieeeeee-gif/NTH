@@ -18,7 +18,7 @@ PRIMARY_MEMBER_SQL = """
       AND m1.ign = (
         SELECT m2.ign FROM members m2
         WHERE m2.discord_id = m1.discord_id
-        ORDER BY m2.power DESC, m2.ign ASC
+        ORDER BY m2.ign ASC
         LIMIT 1
       )
 """
@@ -68,13 +68,15 @@ SQLITE_TABLE_DDLS = (
     """,
     """
     CREATE TABLE IF NOT EXISTS pending_requests (
-        id         INTEGER PRIMARY KEY AUTOINCREMENT,
-        discord_id INTEGER NOT NULL,
-        ign        TEXT NOT NULL,
-        clazz      TEXT NOT NULL,
-        power      INTEGER NOT NULL DEFAULT 0,
-        level      INTEGER NOT NULL DEFAULT 69,
-        created_at TEXT NOT NULL
+        id               INTEGER PRIMARY KEY AUTOINCREMENT,
+        discord_id       INTEGER NOT NULL,
+        ign              TEXT NOT NULL,
+        clazz            TEXT NOT NULL,
+        power            INTEGER NOT NULL DEFAULT 0,
+        level            INTEGER NOT NULL DEFAULT 69,
+        created_at       TEXT NOT NULL,
+        event_id         INTEGER,
+        auto_rsvp_status TEXT NOT NULL DEFAULT ''
     )
     """,
     """
@@ -162,13 +164,15 @@ MYSQL_TABLE_DDLS = (
     """,
     """
     CREATE TABLE IF NOT EXISTS pending_requests (
-        id         INT AUTO_INCREMENT PRIMARY KEY,
-        discord_id BIGINT NOT NULL,
-        ign        VARCHAR(100) NOT NULL,
-        clazz      VARCHAR(50) NOT NULL,
-        power      BIGINT NOT NULL DEFAULT 0,
-        level      INT NOT NULL DEFAULT 69,
-        created_at VARCHAR(64) NOT NULL
+        id               INT AUTO_INCREMENT PRIMARY KEY,
+        discord_id       BIGINT NOT NULL,
+        ign              VARCHAR(100) NOT NULL,
+        clazz            VARCHAR(50) NOT NULL,
+        power            BIGINT NOT NULL DEFAULT 0,
+        level            INT NOT NULL DEFAULT 69,
+        created_at       VARCHAR(64) NOT NULL,
+        event_id         INT NULL,
+        auto_rsvp_status VARCHAR(32) NOT NULL DEFAULT ''
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """,
     """
@@ -216,7 +220,7 @@ BACKUP_TABLES = (
     ("events", ("id", "title", "start_ts", "duration", "capacity", "channel_id", "message_id", "started", "closed", "reminded")),
     ("rsvp", ("event_id", "discord_id", "status", "note", "updated_at", "mode")),
     ("settings", ("key", "value")),
-    ("pending_requests", ("id", "discord_id", "ign", "clazz", "power", "level", "created_at")),
+    ("pending_requests", ("id", "discord_id", "ign", "clazz", "power", "level", "created_at", "event_id", "auto_rsvp_status")),
     ("discord_names", ("discord_id", "username", "display_name", "updated_at")),
     ("lottery_draws", ("id", "event_id", "event_title", "drawn_at", "drawn_by", "num_cards", "categories", "pool", "winners")),
     ("maintenance", ("id", "title", "note", "start_ts", "end_ts", "done", "cancelled", "extended", "tag_role_id", "channel_id", "message_id", "last_render", "created_by")),
@@ -391,21 +395,25 @@ def import_sqlite_db(src_conn: sqlite3.Connection, mode: str = "gop"):
         ("members", ("ign", "power", "clazz", "level", "discord_id", "ntk_partner", "updated_at"), ("ign",)),
         ("events", ("id", "title", "start_ts", "duration", "capacity", "channel_id", "message_id", "started", "closed", "reminded"), ("id",)),
         ("settings", ("key", "value"), ("key",)),
-        ("pending_requests", ("id", "discord_id", "ign", "clazz", "power", "level", "created_at"), ("id",)),
+        ("pending_requests", ("id", "discord_id", "ign", "clazz", "power", "level", "created_at", "event_id", "auto_rsvp_status"), ("id",)),
         ("discord_names", ("discord_id", "username", "display_name", "updated_at"), ("discord_id",)),
         ("maintenance", ("id", "title", "note", "start_ts", "end_ts", "done", "cancelled", "extended", "tag_role_id", "channel_id", "message_id", "last_render", "created_by"), ("id",)),
     )
     for table, cols, pk_cols in table_specs:
-        col_sql = ", ".join(f"`{c}`" for c in cols)
-        placeholders = ", ".join("?" for _ in cols)
         try:
+            avail = {r[1] for r in src_conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            use_cols = tuple(c for c in cols if c in avail) if avail else cols
+            if not use_cols:
+                continue
+            col_sql = ", ".join(f"`{c}`" for c in use_cols)
+            placeholders = ", ".join("?" for _ in use_cols)
             rows = src_conn.execute(f"SELECT {col_sql} FROM {table}").fetchall()
         except sqlite3.OperationalError:
             continue
         if not rows:
             continue
         if db.is_mysql:
-            non_pk = [c for c in cols if c not in pk_cols]
+            non_pk = [c for c in use_cols if c not in pk_cols]
             if table == "members" and mode == "gop":
                 upd = ", ".join(
                     f"`{c}` = COALESCE(VALUES(`{c}`), `{c}`)"
@@ -419,7 +427,7 @@ def import_sqlite_db(src_conn: sqlite3.Connection, mode: str = "gop"):
         else:
             sql = f"INSERT OR REPLACE INTO {table} ({col_sql}) VALUES ({placeholders})"
         for r in rows:
-            db.execute(sql, tuple(r[c] for c in cols))
+            db.execute(sql, tuple(r[c] for c in use_cols))
 
     try:
         rsvp_cols = ("event_id", "discord_id", "status", "note", "updated_at", "mode")
@@ -489,6 +497,8 @@ def _init_db():
             "ALTER TABLE rsvp ADD COLUMN note VARCHAR(500) NOT NULL DEFAULT ''",
             "ALTER TABLE rsvp ADD COLUMN updated_at BIGINT NOT NULL DEFAULT 0",
             "ALTER TABLE rsvp ADD COLUMN mode VARCHAR(32) NOT NULL DEFAULT ''",
+            "ALTER TABLE pending_requests ADD COLUMN event_id INT NULL",
+            "ALTER TABLE pending_requests ADD COLUMN auto_rsvp_status VARCHAR(32) NOT NULL DEFAULT ''",
             "CREATE INDEX idx_members_discord ON members(discord_id)",
             "CREATE INDEX idx_rsvp_event ON rsvp(event_id, status)",
             "CREATE UNIQUE INDEX idx_lottery_event ON lottery_draws(event_id)",
@@ -564,6 +574,8 @@ def _init_db():
             "ALTER TABLE rsvp ADD COLUMN note TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE rsvp ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE rsvp ADD COLUMN mode TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE pending_requests ADD COLUMN event_id INTEGER",
+            "ALTER TABLE pending_requests ADD COLUMN auto_rsvp_status TEXT NOT NULL DEFAULT ''",
             "CREATE INDEX IF NOT EXISTS idx_members_discord ON members(discord_id)",
             "CREATE INDEX IF NOT EXISTS idx_rsvp_event ON rsvp(event_id, status)",
         ):
@@ -697,16 +709,6 @@ def upsert_discord_name(discord_id: int, username: str, display_name: str, updat
             """,
             (discord_id, username, display_name, updated_at),
         )
-
-
-def get_member_rank(ign: str) -> tuple[int, int]:
-    """Lấy thứ hạng lực chiến của nhân vật trong toàn bang."""
-    rows = db.execute("SELECT ign FROM members ORDER BY power DESC, ign ASC").fetchall()
-    total = len(rows)
-    for i, r in enumerate(rows, start=1):
-        if r["ign"].lower() == ign.lower():
-            return i, total
-    return 0, total
 
 
 def backend_label() -> str:

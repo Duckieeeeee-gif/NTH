@@ -5,17 +5,14 @@ from nth.config import BRAND_FOOTER
 
 HELP_SECTIONS = [
     ("member", "Thành viên", 0x2ECC71, [
-        ("baodanh", "Chọn nhân vật của bạn trong danh sách bang để nhận role"),
-        ("huybaodanh", "Hủy liên kết khi lỡ chọn nhầm nhân vật"),
         ("doiphai", "Đổi môn phái, bot tự đổi role phái"),
-        ("tracuu", "Xem thẻ hồ sơ, lực chiến và thứ hạng"),
+        ("tracuu", "Xem thẻ hồ sơ nhân vật và Nhất Tuyến Khiên"),
         ("danhsach", "Danh sách bang: lọc phái, sắp xếp, xem Discord"),
-        ("chuabaodanh", "Ai trong bang chưa báo danh"),
         ("lich_su_quay", "Lịch sử quay thẻ tháng"),
     ]),
     ("war", "Bang Chiến", 0xE74C3C, [
         ("sukien", "Đăng bảng điểm danh (Tham gia · Dự bị · Vắng · PVP/PVE)"),
-        ("danglai_sukien", "Đăng lại bảng Bang Chiến mới nhưng vẫn giữ nguyên người đã báo danh"),
+        ("danglai_sukien", "Đăng lại bảng Bang Chiến mới nhưng vẫn giữ nguyên người đã đăng ký"),
         ("huysukien", "Xóa một bảng Bang Chiến"),
         ("quay_thuong", "Quay thẻ tháng sau trận thắng"),
     ]),
@@ -65,8 +62,8 @@ class HelpLayout(discord.ui.LayoutView):
             box.add_item(discord.ui.Separator())
             box.add_item(
                 discord.ui.TextDisplay(
-                    "**Mẹo:** trên bảng Bang Chiến, bấm **Tham gia** hoặc **PVP/PVE** là xong. "
-                    "Chưa báo danh thì bot sẽ tự mở ô tìm nhân vật cho bạn."
+                    "**Mẹo:** trên bảng Bang Chiến, bấm **Tham gia**, **Dự bị** hoặc **Báo vắng** là xong. "
+                    "Lần đầu chưa có tên trong hệ thống, bot sẽ tự mở khung nhập thông tin gửi Quản lý duyệt."
                 )
             )
 

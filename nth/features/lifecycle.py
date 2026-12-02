@@ -143,6 +143,19 @@ async def on_interaction(interaction: discord.Interaction):
     if interaction.type != discord.InteractionType.component:
         return
     cid = (interaction.data or {}).get("custom_id", "")
+    m_req = re.fullmatch(r"req_(ok|no):(\d+):(\d+)", cid)
+    if m_req:
+        from nth.ui.picker import handle_approval_action
+
+        action, req_id, guild_id = m_req.group(1), int(m_req.group(2)), int(m_req.group(3))
+        await asyncio.sleep(0.5)
+        if not interaction.response.is_done():
+            try:
+                await handle_approval_action(interaction, req_id, guild_id, approve=(action == "ok"))
+            except Exception as e:
+                await send_friendly_error(interaction, cid, e)
+        return
+
     m = re.fullmatch(r"ev:(\d+):(\w+)", cid)
     if m:
         eid, key = int(m.group(1)), m.group(2)

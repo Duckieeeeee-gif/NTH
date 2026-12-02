@@ -68,13 +68,13 @@ async def ensure_sect_roles(guild: discord.Guild) -> tuple[list, list, list]:
 
 def main_sect_of(user_id: int):
     row = db.execute(
-        "SELECT clazz FROM members WHERE discord_id = ? ORDER BY power DESC LIMIT 1", (user_id,)
+        "SELECT clazz FROM members WHERE discord_id = ? ORDER BY ign ASC LIMIT 1", (user_id,)
     ).fetchone()
     return normalize_sect(row["clazz"]) if row else None
 
 
 async def sync_sect_role(guild: discord.Guild, user_id: int) -> str:
-    """Gắn đúng 1 role môn phái theo nhân vật chính (lực chiến cao nhất), gỡ các role phái khác.
+    """Gắn đúng 1 role môn phái theo nhân vật của thành viên, gỡ các role phái khác.
     Trả về: 'ok', 'same', 'skip', 'fail'."""
     if not guild or not sect_roles_enabled():
         return "skip"
@@ -190,7 +190,7 @@ class SectPickerView(discord.ui.LayoutView):
 
 
 async def grant_member_role_and_nick(guild: discord.Guild, user_id: int, ign: str = None) -> list[str]:
-    """Tự động cấp Role Thành Viên Bang (và gỡ Role Khách nếu có) khi báo danh thành công."""
+    """Tự động cấp Role Thành Viên Bang, gỡ Role Khách và đổi biệt danh thành tên ingame khi duyệt."""
     notes = []
     if not guild:
         return notes
@@ -208,7 +208,7 @@ async def grant_member_role_and_nick(guild: discord.Guild, user_id: int, ign: st
         role = guild.get_role(int(member_role_id))
         if role and role not in member.roles:
             try:
-                await member.add_roles(role, reason=f"Báo danh nhân vật bang: {ign}")
+                await member.add_roles(role, reason=f"Duyệt thành viên bang: {ign}")
                 notes.append(f"Đã cấp role <@&{role.id}>")
             except discord.HTTPException:
                 notes.append(f"Chưa cấp được role <@&{role.id}> (Hãy kéo Role của Bot lên cao hơn)")

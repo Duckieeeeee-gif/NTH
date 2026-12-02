@@ -1,6 +1,5 @@
 import logging
 import os
-import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from logging.handlers import RotatingFileHandler
@@ -44,11 +43,6 @@ def rank_badge(idx: int) -> str:
 
 def now() -> str:
     return datetime.now(VN).strftime("%d/%m/%Y %H:%M")
-
-
-def to_int(text, default: int = 0) -> int:
-    digits = re.sub(r"\D", "", str(text or ""))
-    return int(digits) if digits else default
 
 
 def fit(text: str, width: int) -> str:

@@ -74,7 +74,7 @@ def resolve_categories(cat_names: dict):
 
 
 def rsvp_pool(event_id: int) -> list:
-    """Nếu chưa có dữ liệu top: lấy những người đã bấm Tham gia (mỗi người 1 nhân vật lực chiến cao nhất)."""
+    """Nếu chưa có dữ liệu top: lấy những người đã bấm Tham gia."""
     rows = db.execute(
         f"""
         SELECT m.ign, m.discord_id FROM rsvp r

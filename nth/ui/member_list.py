@@ -8,16 +8,13 @@ from nth.services.discord_cache import ensure_discord_names, get_discord_names, 
 
 PAGE_SIZE = 15
 SORTS = {
-    "power": ("Lực chiến (Cao -> Thấp)", "power", "DESC"),
-    "power_asc": ("Lực chiến (Thấp -> Cao)", "power", "ASC"),
-    "level": ("Cấp độ (Cao -> Thấp)", "level", "DESC"),
     "ign": ("Tên nhân vật (A -> Z)", "ign", "ASC"),
     "clazz": ("Gom nhóm Môn phái", "clazz", "ASC"),
 }
 
 
 def query_members(sort: str, clazz: str, filter_mode: str):
-    _, col, direction = SORTS[sort]
+    _, col, direction = SORTS.get(sort, SORTS["ign"])
     where = []
     params = []
     if clazz:
@@ -31,18 +28,18 @@ def query_members(sort: str, clazz: str, filter_mode: str):
     sql = "SELECT * FROM members"
     if where:
         sql += " WHERE " + " AND ".join(where)
-    sql += f" ORDER BY {col} {direction}, power DESC, ign ASC"
+    sql += f" ORDER BY {col} {direction}, ign ASC"
     return db.execute(sql, params).fetchall()
 
 
 class ListLayout(discord.ui.LayoutView):
     """Bảng danh sách bang hội (Components V2 + ANSI Table + Chế độ xem thẻ)."""
 
-    def __init__(self, owner_id: int, filter_mode: str = "all", sort: str = "power", style_mode: str = "ansi"):
+    def __init__(self, owner_id: int, filter_mode: str = "all", sort: str = "ign", style_mode: str = "ansi"):
         super().__init__(timeout=300)
         self.owner_id = owner_id
         self.filter_mode = filter_mode  # "all" | "pending" | "done"
-        self.sort = sort
+        self.sort = sort if sort in SORTS else "ign"
         self.clazz = None
         self.style_mode = style_mode    # "ansi" | "discord" | "card"
         self.page = 0
@@ -60,14 +57,12 @@ class ListLayout(discord.ui.LayoutView):
         stats = db.execute(
             """
             SELECT COUNT(*) AS total,
-                   SUM(CASE WHEN discord_id IS NOT NULL THEN 1 ELSE 0 END) AS done,
-                   AVG(power) AS avg_power
+                   SUM(CASE WHEN discord_id IS NOT NULL THEN 1 ELSE 0 END) AS done
             FROM members
             """
         ).fetchone()
         total = int(stats["total"] or 0)
         done = int(stats["done"] or 0)
-        avg_power = int(stats["avg_power"] or 0)
 
         sect_counts = {}
         for r in rows:
@@ -79,8 +74,8 @@ class ListLayout(discord.ui.LayoutView):
 
         title_map = {
             "all": "Danh Sách Thành Viên Bang",
-            "pending": "Thành Viên Chưa Báo Danh",
-            "done": "Thành Viên Đã Báo Danh",
+            "pending": "Thành Viên Chưa Liên Kết Discord",
+            "done": "Thành Viên Đã Liên Kết Discord",
         }
         title = title_map[self.filter_mode]
         if self.clazz:
@@ -91,8 +86,8 @@ class ListLayout(discord.ui.LayoutView):
         box = discord.ui.Container(accent_colour=discord.Colour(accent))
         header_text = (
             f"## {title}\n"
-            f"**Tiến độ báo danh:** **{done}/{total}** {progress_bar(done, total, 10)}\n"
-            f"**Lực chiến TB:** `{avg_power:,}` · **Đang lọc:** `{len(rows)}` thành viên"
+            f"**Đã liên kết Discord:** **{done}/{total}** {progress_bar(done, total, 10)}\n"
+            f"**Đang hiển thị:** `{len(rows)}` thành viên"
         )
         if sect_summary:
             header_text += f"\n{sect_summary}"
@@ -117,7 +112,6 @@ class ListLayout(discord.ui.LayoutView):
             BOLD = "\u001b[1;37m"
             GRAY = "\u001b[0;30m"
             GREEN = "\u001b[1;32m"
-            GOLD = "\u001b[1;33m"
             CYAN = "\u001b[1;36m"
             WHITE = "\u001b[0;37m"
 
@@ -126,15 +120,14 @@ class ListLayout(discord.ui.LayoutView):
             lines = [header, sep]
             for i, r in enumerate(chunk, start=self.page * PAGE_SIZE + 1):
                 dot = f"{GREEN}+{R}" if r["discord_id"] else f"{GRAY}-{R}"
-                rk_col = GOLD if i <= 3 else WHITE
                 if r["discord_id"]:
                     uname = (names.get(r["discord_id"]) or ("", ""))[0]
                     uname_txt = f"@{uname}" if uname else "(không tra được)"
                     id_txt = str(r["discord_id"])
                 else:
-                    uname_txt, id_txt = "— chưa báo danh", "—"
+                    uname_txt, id_txt = "— chưa liên kết", "—"
                 lines.append(
-                    f"{rk_col}{i:>2}{R} {dot} {BOLD}{fit(r['ign'], 13):<13}{R} "
+                    f"{WHITE}{i:>2}{R} {dot} {BOLD}{fit(r['ign'], 13):<13}{R} "
                     f"{CYAN}{fit(uname_txt, 17):<17}{R} {WHITE}{id_txt:<19}{R}"
                 )
             body = (
@@ -148,10 +141,10 @@ class ListLayout(discord.ui.LayoutView):
                     uname = (names.get(r["discord_id"]) or ("", ""))[0]
                     who = f"<@{r['discord_id']}>" + (f" `@{uname}`" if uname else "")
                 else:
-                    who = "`Chưa báo danh`"
+                    who = "`Chưa liên kết`"
                 ntk = f" · NTK `{r['ntk_partner']}`" if r["ntk_partner"] else ""
                 lines.append(
-                    f"{rank_badge(i)} {sect_badge(r['clazz'])} **{r['ign']}** · LC **{r['power']:,}**{ntk} — {who}"
+                    f"{rank_badge(i)} {sect_badge(r['clazz'])} **{r['ign']}**{ntk} — {who}"
                 )
             body = "\n".join(lines)
         else:
@@ -159,23 +152,23 @@ class ListLayout(discord.ui.LayoutView):
             BOLD = "\u001b[1;37m"
             GRAY = "\u001b[0;30m"
             GREEN = "\u001b[1;32m"
-            GOLD = "\u001b[1;33m"
             CYAN = "\u001b[1;36m"
+            WHITE = "\u001b[0;37m"
 
-            header = f"{BOLD}{'#':>2}   {'Tên Nhân Vật':<15} {'Môn Phái':<10} {'Lực Chiến':>9}{R}"
-            sep = f"{GRAY}{'─' * 43}{R}"
+            header = f"{BOLD}{'#':>2}   {'Tên Nhân Vật':<16} {'Môn Phái':<11} {'Nhất Tuyến Khiên':<14}{R}"
+            sep = f"{GRAY}{'─' * 49}{R}"
             lines = [header, sep]
             for i, r in enumerate(chunk, start=self.page * PAGE_SIZE + 1):
                 dot = f"{GREEN}+{R}" if r["discord_id"] else f"{GRAY}-{R}"
-                rk_col = GOLD if i <= 3 else "\u001b[0;37m"
                 sect_ansi = get_sect(r["clazz"]).ansi
-                pwr_str = f"{r['power']:,}"
+                ntk_str = fit(r["ntk_partner"], 14) if r["ntk_partner"] else "—"
+                ntk_col = CYAN if r["ntk_partner"] else GRAY
                 lines.append(
-                    f"{rk_col}{i:>2}{R} {dot} {BOLD}{fit(r['ign'], 15):<15}{R} "
-                    f"{sect_ansi}{fit(r['clazz'], 10):<10}{R} {CYAN}{pwr_str:>9}{R}"
+                    f"{WHITE}{i:>2}{R} {dot} {BOLD}{fit(r['ign'], 16):<16}{R} "
+                    f"{sect_ansi}{fit(r['clazz'], 11):<11}{R} {ntk_col}{ntk_str:<14}{R}"
                 )
             body = (
-                "-# `+` Đã báo danh   `-` Chưa báo danh   *(Bấm nút ở góc phải để xem username & ID Discord hoặc thẻ chi tiết)*\n"
+                "-# `+` Đã liên kết Discord   `-` Chưa liên kết   *(Bấm nút ở góc phải để xem username & ID Discord hoặc thẻ chi tiết)*\n"
                 "```ansi\n" + "\n".join(lines) + "\n```"
             )
 
@@ -196,8 +189,8 @@ class ListLayout(discord.ui.LayoutView):
 
         filter_labels = {
             "all": ("Lọc: Tất cả", discord.ButtonStyle.secondary),
-            "pending": ("Lọc: Chưa báo danh", discord.ButtonStyle.danger),
-            "done": ("Lọc: Đã báo danh", discord.ButtonStyle.success),
+            "pending": ("Lọc: Chưa liên kết", discord.ButtonStyle.danger),
+            "done": ("Lọc: Đã liên kết", discord.ButtonStyle.success),
         }
         f_label, f_style = filter_labels[self.filter_mode]
         btn_filter = discord.ui.Button(label=f_label, style=f_style)

@@ -8,7 +8,7 @@ import discord
 from discord import app_commands
 
 from nth.client import bot, make_close_button
-from nth.config import VN, progress_bar, rank_badge
+from nth.config import VN, progress_bar
 from nth.db import db, get_setting, set_setting
 from nth.features.events import EventLayout, next_saturday_20h
 
@@ -43,11 +43,11 @@ async def send_sunday_dm_prompt() -> tuple[bool, str]:
     box.add_item(discord.ui.Separator())
     box.add_item(
         discord.ui.TextDisplay(
-            f"**Quân số hiện tại trong Bot:** `{total}` thành viên (`{done}/{total}` đã báo danh Discord)\n\n"
+            f"**Quân số hiện tại trong Bot:** `{total}` thành viên (`{done}/{total}` đã liên kết Discord)\n\n"
             "### Cách gửi danh sách mới:\n"
             "- Kéo thả trực tiếp file `.csv` danh sách bang vào khung chat DM này.\n"
             "- Bot sẽ tự động:\n"
-            "  • Thêm thành viên mới vào bang & cập nhật lực chiến.\n"
+            "  • Thêm thành viên mới vào bang & cập nhật môn phái.\n"
             "  • Lọc và xóa những người đã rời bang.\n"
             "  • Chuẩn bị **Báo cáo quân số đầu tuần** + **Mở bảng điểm danh Bang Chiến Thứ 7** vào sáng Thứ 2."
         )
@@ -59,12 +59,12 @@ async def send_sunday_dm_prompt() -> tuple[bool, str]:
     )
 
     async def on_export_dm(inter: discord.Interaction):
-        rows = db.execute("SELECT * FROM members ORDER BY power DESC, ign ASC").fetchall()
+        rows = db.execute("SELECT * FROM members ORDER BY ign ASC").fetchall()
         buf = io.StringIO()
         writer = csv.writer(buf)
-        writer.writerow(["ten", "luc_chien", "mon_phai", "cap_do"])
+        writer.writerow(["ten", "mon_phai"])
         for r in rows:
-            writer.writerow([r["ign"], r["power"], r["clazz"], r["level"]])
+            writer.writerow([r["ign"], r["clazz"]])
         data = io.BytesIO(buf.getvalue().encode("utf-8-sig"))
         await inter.response.send_message(
             content="File CSV quân số hiện tại trong bot:",
@@ -101,18 +101,15 @@ async def send_monday_weekly_report(force_create_event: bool = False) -> tuple[b
     stats = db.execute(
         """
         SELECT COUNT(*) AS total,
-               SUM(CASE WHEN discord_id IS NOT NULL THEN 1 ELSE 0 END) AS done,
-               AVG(power) AS avg_power
+               SUM(CASE WHEN discord_id IS NOT NULL THEN 1 ELSE 0 END) AS done
         FROM members
         """
     ).fetchone()
     total = int(stats["total"] or 0)
     done = int(stats["done"] or 0)
-    avg_power = int(stats["avg_power"] or 0)
 
-    top3 = db.execute("SELECT ign, clazz, power FROM members ORDER BY power DESC LIMIT 3").fetchall()
     unlinked = db.execute(
-        "SELECT ign, clazz FROM members WHERE discord_id IS NULL ORDER BY power DESC"
+        "SELECT ign, clazz FROM members WHERE discord_id IS NULL ORDER BY ign ASC"
     ).fetchall()
 
     raw_diff = get_setting("latest_csv_diff", "")
@@ -123,22 +120,15 @@ async def send_monday_weekly_report(force_create_event: bool = False) -> tuple[b
     box.add_item(
         discord.ui.TextDisplay(
             f"## Điểm Danh Quân Số Đầu Tuần ({now_vn.strftime('%d/%m/%Y')})\n"
-            "Chúc toàn thể huynh đệ bang hội một tuần mới bứt phá lực chiến và sẵn sàng cho **Bang Chiến Thứ 7**."
+            "Chúc toàn thể huynh đệ bang hội một tuần mới thật vui và sẵn sàng cho **Bang Chiến Thứ 7**."
         )
     )
     box.add_item(discord.ui.Separator())
 
     overview = (
         f"**Quân số hiện tại:** **{total}** thành viên\n"
-        f"**Đã liên kết Discord:** **{done}/{total}** {progress_bar(done, total, 10)}\n"
-        f"**Lực chiến trung bình:** `{avg_power:,}`"
+        f"**Đã liên kết Discord:** **{done}/{total}** {progress_bar(done, total, 10)}"
     )
-    if top3:
-        top_str = "  ·  ".join(
-            f"{rank_badge(i)} **{r['ign']}** (`{r['power']:,}`)"
-            for i, r in enumerate(top3, start=1)
-        )
-        overview += f"\n**Top Lực Chiến:** {top_str}"
     box.add_item(discord.ui.TextDisplay(overview))
 
     if diff and (int(time.time()) - diff.get("sync_ts", 0) <= 3 * 86400):
@@ -159,9 +149,9 @@ async def send_monday_weekly_report(force_create_event: bool = False) -> tuple[b
         more_ul = f" … (+{len(unlinked) - 20} người)" if len(unlinked) > 20 else ""
         box.add_item(
             discord.ui.TextDisplay(
-                f"**Còn {len(unlinked)} thành viên chưa báo danh Discord:**\n"
+                f"**Còn {len(unlinked)} thành viên chưa liên kết Discord:**\n"
                 f"{unlinked_names}{more_ul}\n"
-                "-# Hãy bấm nút **Báo danh** ngay trên bảng Bang Chiến bên dưới để chọn nhân vật."
+                "-# Lần đầu bấm **Tham gia / Dự bị / Báo vắng** trên bảng Bang Chiến, bot sẽ tự mở khung nhập thông tin để Quản lý duyệt."
             )
         )
 

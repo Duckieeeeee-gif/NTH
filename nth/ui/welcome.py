@@ -1,13 +1,14 @@
 import discord
 
 from nth.db import db, get_setting
-from nth.ui.picker import InteractiveMemberPicker, RequestJoinModal, SearchNameModal
+from nth.ui.picker import RequestJoinModal
+from nth.ui.profile import ProfileLayout
 
 
 class WelcomeGuildLayout(discord.ui.LayoutView):
     """
     Bảng chào mừng thành viên mới:
-    - Khung 1: Nút 'Thành viên bang ...' (mở thẳng ô tìm kiếm tên nhân vật).
+    - Khung 1: Nút 'Thành viên bang ...' (mở thẳng form nhập tên & môn phái gửi Quản lý duyệt).
     - Khung 2: Nút 'Bạn bè tới chơi' (hoặc thả reaction 🥷 bên dưới) để nhận Role Khách.
     """
 
@@ -20,7 +21,7 @@ class WelcomeGuildLayout(discord.ui.LayoutView):
         box1.add_item(
             discord.ui.TextDisplay(
                 f"## Chào mừng đến {bang_name}\n"
-                "Bấm nút bên dưới để xin vào bang."
+                "Bấm nút bên dưới để nhập thông tin nhân vật và gửi Quản lý duyệt."
             )
         )
         btn_member = discord.ui.Button(
@@ -34,7 +35,7 @@ class WelcomeGuildLayout(discord.ui.LayoutView):
         box1.add_item(row1)
         box1.add_item(
             discord.ui.TextDisplay(
-                "-# Chọn đúng nhân vật có trong danh sách game là vào bang ngay; tên không có trong danh sách thì chờ quản lý duyệt."
+                "-# Sau khi Quản lý duyệt, tài khoản sẽ tự động liên kết nhân vật, đổi biệt danh và cấp Role bang."
             )
         )
         self.add_item(box1)
@@ -58,12 +59,17 @@ class WelcomeGuildLayout(discord.ui.LayoutView):
         self.add_item(box2)
 
     async def on_member_click(self, interaction: discord.Interaction):
-        total = db.execute("SELECT COUNT(*) FROM members").fetchone()[0]
-        if total == 0:
-            await interaction.response.send_modal(RequestJoinModal(is_initial=True))
+        me = db.execute(
+            "SELECT * FROM members WHERE discord_id = ? ORDER BY ign ASC LIMIT 1",
+            (interaction.user.id,),
+        ).fetchone()
+        if me:
+            await interaction.response.send_message(
+                view=ProfileLayout(me, header_title="Bạn Đã Là Thành Viên Bang"),
+                ephemeral=True,
+            )
             return
-        picker = InteractiveMemberPicker(interaction.user.id, mode="baodanh", build_immediately=False)
-        await interaction.response.send_modal(SearchNameModal(picker, is_initial=True))
+        await interaction.response.send_modal(RequestJoinModal())
 
     async def on_guest_click(self, interaction: discord.Interaction):
         guest_role_id = get_setting("guest_role_id", "")

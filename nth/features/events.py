@@ -12,7 +12,8 @@ from nth.db import PRIMARY_MEMBER_SQL, db, get_setting, set_setting, upsert_rsvp
 from nth.sects import sect_badge
 from nth.services.backup import send_backup_to_admin
 from nth.services.roles import sect_roles_enabled, sync_all_sect_roles
-from nth.ui.picker import InteractiveMemberPicker, SearchNameModal
+from nth.ui.picker import NtkPickerFallbackView, NtkSelectModal, RequestJoinModal
+from nth.ui.profile import ProfileLayout
 
 ROSTER_MAX_LINES = 40
 ROSTER_PAGE_BUDGET = 2800
@@ -35,20 +36,20 @@ def detailed_rsvp_list(event_id: int, status: str) -> list[sqlite3.Row]:
     if status == "pending":
         return db.execute(
             """
-            SELECT ign, clazz, power, level, discord_id, ntk_partner FROM members
+            SELECT ign, clazz, discord_id, ntk_partner FROM members
             WHERE discord_id IS NULL
                OR discord_id NOT IN (SELECT discord_id FROM rsvp WHERE event_id = ?)
-            ORDER BY power DESC, ign ASC
+            ORDER BY clazz ASC, ign ASC
             """,
             (event_id,),
         ).fetchall()
     return db.execute(
         f"""
-        SELECT m.ign, m.clazz, m.power, m.level, m.discord_id, m.ntk_partner, r.note, r.mode
+        SELECT m.ign, m.clazz, m.discord_id, m.ntk_partner, r.note, r.mode
         FROM rsvp r
         JOIN ({PRIMARY_MEMBER_SQL}) m ON m.discord_id = r.discord_id
         WHERE r.event_id = ? AND r.status = ?
-        ORDER BY m.power DESC, m.ign ASC
+        ORDER BY m.clazz ASC, m.ign ASC
         """,
         (event_id, status),
     ).fetchall()
@@ -97,10 +98,10 @@ def event_stats(event_id: int) -> dict:
 def roster_line(i: int, r, mark_unlinked: bool = False) -> str:
     badge = sect_badge(r["clazz"])
     ntk = f" · NTK `{r['ntk_partner']}`" if r["ntk_partner"] else ""
-    flag = " *(chưa báo danh)*" if (mark_unlinked and not r["discord_id"]) else ""
+    flag = " *(chưa liên kết Discord)*" if (mark_unlinked and not r["discord_id"]) else ""
     mode = r["mode"] if "mode" in r.keys() else ""
     mode_tag = {"pvp": " `PVP`", "pve": " `PVE`"}.get(mode, "")
-    return f"`{i:>2}.` {badge} **{r['ign']}** (`{r['power'] // 1000}k`){mode_tag}{ntk}{flag}"
+    return f"`{i:>2}.` {badge} **{r['ign']}**{mode_tag}{ntk}{flag}"
 
 
 def paginate_roster(rows, budget: int = ROSTER_PAGE_BUDGET, mark_unlinked: bool = False) -> list:
@@ -173,7 +174,9 @@ class RosterLayout(discord.ui.LayoutView):
         body = "\n".join(pages[self.page]) or "*Chưa có ai*"
         box.add_item(discord.ui.TextDisplay(f"{head}\n{body}"))
         if self.tab == "pending":
-            box.add_item(discord.ui.TextDisplay("-# `(chưa báo danh)` = chưa liên kết Discord (bot chưa tag nhắc nhở được)"))
+            box.add_item(
+                discord.ui.TextDisplay("-# `(chưa liên kết Discord)` = chưa được duyệt liên kết (bot chưa tag nhắc nhở được)")
+            )
 
         if len(pages) > 1:
             sec = discord.ButtonStyle.secondary
@@ -223,12 +226,11 @@ def build_ping_messages(title: str, start_ts: int, jump_url: str, mentions: list
         if i == len(chunks) - 1:
             text += (
                 f"\n\nBang chiến bắt đầu <t:{start_ts}:R>. "
-                f"Mọi người bấm **Tham gia** hoặc **Báo vắng** trên bảng sự kiện: {jump_url}"
+                f"Mọi người bấm **Tham gia**, **Dự bị** hoặc **Báo vắng** trên bảng sự kiện: {jump_url}"
             )
             if unlinked_count:
                 text += (
-                    f"\n-# Còn {unlinked_count} nhân vật chưa báo danh Discord nên bot chưa tag được, "
-                    "hãy bấm **Báo danh** trên bảng sự kiện."
+                    f"\n-# Còn {unlinked_count} nhân vật chưa liên kết Discord nên bot chưa tag được."
                 )
         msgs.append(text)
     return msgs
@@ -242,20 +244,30 @@ async def handle_click(interaction: discord.Interaction, event_id: int, key: str
     uid = interaction.user.id
 
     if key == "baodanh_ui":
-        picker = InteractiveMemberPicker(uid, mode="baodanh", event_id=event_id, build_immediately=False)
-        await interaction.response.send_modal(SearchNameModal(picker, is_initial=True))
+        me = db.execute(
+            "SELECT * FROM members WHERE discord_id = ? ORDER BY ign ASC LIMIT 1", (uid,)
+        ).fetchone()
+        if me:
+            await interaction.response.send_message(
+                view=ProfileLayout(me, header_title="Hồ Sơ Thành Viên Bang"), ephemeral=True
+            )
+            return
+        await interaction.response.send_modal(RequestJoinModal(event_id=event_id))
         return
 
     if key == "ntk_ui":
         me = db.execute(
-            "SELECT * FROM members WHERE discord_id = ? ORDER BY power DESC LIMIT 1", (uid,)
+            "SELECT * FROM members WHERE discord_id = ? ORDER BY ign ASC LIMIT 1", (uid,)
         ).fetchone()
         if not me:
-            picker = InteractiveMemberPicker(uid, mode="baodanh", event_id=event_id, build_immediately=False)
-            await interaction.response.send_modal(SearchNameModal(picker, is_initial=True))
+            await interaction.response.send_modal(RequestJoinModal(event_id=event_id))
             return
-        ntk_picker = InteractiveMemberPicker(uid, mode="ntk", event_id=event_id, build_immediately=False)
-        await interaction.response.send_modal(SearchNameModal(ntk_picker, is_initial=True))
+        if hasattr(discord.ui, "Label"):
+            await interaction.response.send_modal(NtkSelectModal(uid, me, event_id=event_id))
+        else:
+            await interaction.response.send_message(
+                view=NtkPickerFallbackView(uid, me, event_id=event_id), ephemeral=True
+            )
         return
 
     if key == "list":
@@ -289,7 +301,7 @@ async def handle_click(interaction: discord.Interaction, event_id: int, key: str
         unlinked = [r["ign"] for r in pend_rows if not r["discord_id"]]
         if not mentions:
             await interaction.response.send_message(
-                "Không có ai để tag: những người chưa tích dấu đều chưa báo danh Discord "
+                "Không có ai để tag: những người chưa tích dấu đều chưa liên kết Discord "
                 "(hoặc tất cả đã tích dấu rồi).",
                 ephemeral=True,
             )
@@ -330,7 +342,7 @@ async def handle_click(interaction: discord.Interaction, event_id: int, key: str
             box.add_item(discord.ui.Separator())
             box.add_item(
                 discord.ui.TextDisplay(
-                    f"**Chưa báo danh Discord, bot chưa tag được ({len(unlinked)}):** "
+                    f"**Chưa liên kết Discord, bot chưa tag được ({len(unlinked)}):** "
                     + ", ".join(unlinked[:35])
                 )
             )
@@ -346,13 +358,10 @@ async def handle_click(interaction: discord.Interaction, event_id: int, key: str
         return
 
     member = db.execute(
-        "SELECT * FROM members WHERE discord_id = ? ORDER BY power DESC LIMIT 1", (uid,)
+        "SELECT * FROM members WHERE discord_id = ? ORDER BY ign ASC LIMIT 1", (uid,)
     ).fetchone()
     if not member:
-        picker = InteractiveMemberPicker(
-            uid, mode="baodanh", event_id=event_id, auto_rsvp_status=key, build_immediately=False
-        )
-        await interaction.response.send_modal(SearchNameModal(picker, is_initial=True))
+        await interaction.response.send_modal(RequestJoinModal(event_id=event_id, auto_rsvp_status=key))
         return
 
     if key in ("pvp", "pve"):
@@ -401,7 +410,7 @@ async def handle_click(interaction: discord.Interaction, event_id: int, key: str
         if yes_count >= ev["capacity"]:
             await interaction.response.send_message(
                 f"Đội hình chính thức đã đủ **{ev['capacity']}/{ev['capacity']}** người. "
-                "Bạn hãy bấm nút **Đi trễ / Dự bị** để vào danh sách chờ.",
+                "Bạn hãy bấm nút **Dự bị** để vào danh sách chờ.",
                 ephemeral=True,
             )
             return
@@ -472,14 +481,13 @@ class EventLayout(discord.ui.LayoutView):
         box.add_item(discord.ui.Separator())
 
         row = discord.ui.ActionRow()
-        row.add_item(make_button(event_id, "baodanh_ui", "Báo danh", discord.ButtonStyle.success))
         row.add_item(make_button(event_id, "list", "Danh sách quân số", discord.ButtonStyle.primary))
         row.add_item(make_button(event_id, "ping", "Tag nhắc nhở", discord.ButtonStyle.secondary))
         box.add_item(row)
 
         box.add_item(
             discord.ui.TextDisplay(
-                f"-# Sự kiện #{event_id} · Nghịch Thủy Hàn Bang Chiến · Đổi ý thì bấm Tham gia / Báo vắng"
+                f"-# Sự kiện #{event_id} · Nghịch Thủy Hàn Bang Chiến · Đổi ý thì bấm Tham gia / Dự bị / Báo vắng"
             )
         )
         self.add_item(box)

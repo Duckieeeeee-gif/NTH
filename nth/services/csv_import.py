@@ -7,7 +7,7 @@ import time
 import discord
 
 from nth.client import make_close_button
-from nth.config import fold, now, to_int
+from nth.config import fold, now
 from nth.db import db, get_setting, set_setting, upsert_member
 from nth.sects import normalize_sect
 
@@ -55,12 +55,15 @@ def process_csv_import(raw_text: str, xoa_nguoi_da_roi: bool = True) -> dict:
         if not cols or not cols[0]:
             continue
         ten = " ".join(cols[0].split())
-        power = to_int(cols[1]) if len(cols) > 1 else 0
-        clazz = normalize_sect(cols[2]) if len(cols) > 2 and cols[2] else "?"
-        level = to_int(cols[3], 1) if len(cols) > 3 else 1
-
-        if len(cols) > 1 and cols[1] and not re.search(r"\d", cols[1]):
+        if fold(ten) in ("ten", "ign", "name", "nhan vat", "ten nhan vat"):
             continue
+        # Hỗ trợ cả CSV mới (ten, mon_phai) lẫn CSV cũ (ten, luc_chien, mon_phai, cap_do)
+        if len(cols) >= 3 and re.search(r"\d", cols[1]):
+            clazz = normalize_sect(cols[2]) if cols[2] else "?"
+        elif len(cols) >= 2 and cols[1] and not re.search(r"^\d+$", cols[1].replace(",", "").replace(".", "")):
+            clazz = normalize_sect(cols[1])
+        else:
+            clazz = "?"
 
         exists = db.execute("SELECT 1 FROM members WHERE ign = ?", (ten,)).fetchone()
         if not exists:
@@ -76,7 +79,7 @@ def process_csv_import(raw_text: str, xoa_nguoi_da_roi: bool = True) -> dict:
                 exists = True
 
         seen.add(ten.lower())
-        upsert_member(ten, power, clazz, level, now(), discord_id=None, update_discord_id=False)
+        upsert_member(ten, 0, clazz, 1, now(), discord_id=None, update_discord_id=False)
         if exists:
             updated_count += 1
         else:
