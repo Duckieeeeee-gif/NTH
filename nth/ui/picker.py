@@ -370,7 +370,7 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
             desc = (
                 f"**Nhân vật hiện tại:** {cur_char}\n"
                 "Chọn đúng nhân vật của bạn ở bên dưới để **vào bang & nhận Role ngay**, hoặc bấm **Tìm lại** để gõ tên khác.\n"
-                "-# Nếu tên bạn chưa có trong danh sách, hãy bấm nút **Tên chưa có trong list (Chờ duyệt)** ở dưới."
+                "-# Nếu tên bạn chưa có trong danh sách, hãy bấm nút **Điền thông tin** ở dưới để gửi quản lý duyệt."
             )
 
         if self.search_query:
@@ -465,7 +465,7 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
             box.add_item(
                 discord.ui.TextDisplay(
                     "*Không tìm thấy nhân vật nào khớp. Hãy bấm **Tìm lại** để gõ ít chữ hơn hoặc bỏ dấu"
-                    + ("" if self.mode == "ntk" else ", hoặc bấm **Tên chưa có trong list** nếu bạn mới vào bang")
+                    + ("" if self.mode == "ntk" else ", hoặc bấm **Điền thông tin** nếu bạn mới vào bang")
                     + ".*"
                 )
             )
@@ -491,7 +491,7 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
             ctrl_row.add_item(btn_next)
 
         if self.mode == "baodanh":
-            btn_request = discord.ui.Button(label="Tên chưa có trong list (Chờ duyệt)", style=sec)
+            btn_request = discord.ui.Button(label="Điền thông tin", style=sec)
             btn_request.callback = self.open_request_modal
             ctrl_row.add_item(btn_request)
 
