@@ -531,23 +531,20 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
         from nth.client import simple_layout
         from nth.features.events import refresh_message
 
-        old_rows = db.execute("SELECT ign FROM members WHERE discord_id = ?", (self.user_id,)).fetchall()
-        old_names = ", ".join(f"**{r['ign']}**" for r in old_rows)
+        await interaction.response.defer(thinking=False)
         db.execute("UPDATE members SET discord_id = NULL WHERE discord_id = ?", (self.user_id,))
         db.commit()
-
-        await interaction.response.defer(thinking=False)
         if self.event_id:
             ev = db.execute("SELECT * FROM events WHERE id = ?", (self.event_id,)).fetchone()
             if ev:
                 await refresh_message(ev)
-
         self.stop()
         try:
             await interaction.delete_original_response()
         except discord.HTTPException:
-            msg = f"Đã hủy báo danh nhân vật {old_names}." if old_names else "Đã hủy báo danh."
-            await interaction.edit_original_response(view=simple_layout(msg, 0x95A5A6, timeout=30))
+            await interaction.edit_original_response(
+                view=simple_layout("Đã hủy liên kết nhân vật của bạn.", 0x95A5A6, timeout=60)
+            )
 
     async def on_clear_ntk(self, interaction: discord.Interaction):
         from nth.features.events import refresh_message
