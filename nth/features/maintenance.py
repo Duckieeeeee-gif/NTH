@@ -5,7 +5,7 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
-from nth.client import bot, is_guild_admin, resolve_guild
+from nth.client import bot, is_guild_admin, make_close_button, resolve_guild
 from nth.config import VN
 from nth.db import db
 
@@ -211,6 +211,9 @@ class MaintenancePanel(discord.ui.LayoutView):
         box.add_item(discord.ui.TextDisplay("## Điều Khiển Bảo Trì"))
         if not row or row["cancelled"]:
             box.add_item(discord.ui.TextDisplay("Không có đợt bảo trì nào để điều khiển."))
+            close_row = discord.ui.ActionRow()
+            close_row.add_item(make_close_button(self))
+            box.add_item(close_row)
             self.add_item(box)
             return
 
@@ -238,6 +241,10 @@ class MaintenancePanel(discord.ui.LayoutView):
         row1.add_item(mk("Hoàn tất ngay", discord.ButtonStyle.success, self.on_finish, disabled=(state != "running")))
         row1.add_item(mk("Hủy bảo trì", discord.ButtonStyle.danger, self.on_cancel, disabled=(state == "done")))
         box.add_item(row1)
+
+        close_row = discord.ui.ActionRow()
+        close_row.add_item(make_close_button(self))
+        box.add_item(close_row)
         box.add_item(
             discord.ui.TextDisplay("-# Thông báo công khai ở kênh chat sẽ tự cập nhật ngay sau khi bạn bấm.")
         )

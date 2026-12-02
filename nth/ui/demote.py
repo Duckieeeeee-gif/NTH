@@ -1,6 +1,6 @@
 import discord
 
-from nth.client import is_guild_admin, resolve_guild, simple_layout
+from nth.client import is_guild_admin, make_close_button, resolve_guild, simple_layout
 from nth.config import fold
 from nth.db import get_setting, set_setting
 from nth.services.csv_import import effective_pending, set_pending_demotions
@@ -28,6 +28,9 @@ class DemoteLayout(discord.ui.LayoutView):
 
         if not pend:
             box.add_item(discord.ui.TextDisplay("Không còn ai cần xử lý."))
+            close_row = discord.ui.ActionRow()
+            close_row.add_item(make_close_button(self))
+            box.add_item(close_row)
             self.add_item(box)
             return
 
@@ -93,11 +96,9 @@ class DemoteLayout(discord.ui.LayoutView):
             disabled=(not stranger_id or n == 0),
         )
         btn_ok.callback = self.on_confirm
-        btn_later = discord.ui.Button(label="Để sau", style=discord.ButtonStyle.secondary)
-        btn_later.callback = self.on_later
         row3 = discord.ui.ActionRow()
         row3.add_item(btn_ok)
-        row3.add_item(btn_later)
+        row3.add_item(make_close_button(self))
         box.add_item(row3)
 
         self.add_item(box)
@@ -112,11 +113,6 @@ class DemoteLayout(discord.ui.LayoutView):
         set_setting("stranger_role_id", str(role.id))
         self.build()
         await interaction.response.edit_message(view=self)
-
-    async def on_later(self, interaction: discord.Interaction):
-        await interaction.response.edit_message(
-            view=simple_layout("Đã để sau. Khi cần, gõ `/xu_ly_roi_bang` để xử lý tiếp.")
-        )
 
     async def on_confirm(self, interaction: discord.Interaction):
         guild = resolve_guild(interaction)
@@ -179,4 +175,4 @@ class DemoteLayout(discord.ui.LayoutView):
                 f"**Lỗi {len(failed)} người:** hãy kéo role của Bot lên cao hơn các role này "
                 "và cấp quyền *Manage Roles*, rồi gõ `/xu_ly_roi_bang` để thử lại."
             )
-        await interaction.edit_original_response(view=simple_layout("\n".join(parts), 0x2ECC71))
+        await interaction.edit_original_response(view=simple_layout("\n".join(parts), 0x2ECC71, closable=True))

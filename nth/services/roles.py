@@ -3,9 +3,10 @@ import re
 
 import discord
 
-from nth.client import get_main_guild
-from nth.config import SECT_INFO, fold, get_sect, normalize_sect, now
+from nth.client import get_main_guild, make_close_button
+from nth.config import fold, now
 from nth.db import db, get_setting, set_setting
+from nth.sects import SECTS, get_sect, normalize_sect, sect_badge, sect_emoji
 
 
 def get_sect_role_map() -> dict:
@@ -25,13 +26,13 @@ def _role_key(text: str) -> str:
 
 
 def sect_of_role_name(name: str):
-    """Nhận diện tên role môn phái (vd 'Huyết Hà', 'HH', 'huyet ha'). Không khớp -> None."""
+    """Nhận diện tên role môn phái (vd 'Huyết Hà', 'HH', '9L', 'CL'). Không khớp -> None."""
     key = _role_key(name)
     if not key:
         return None
-    for sect, (short, *_rest) in SECT_INFO.items():
-        if key == _role_key(sect) or key == short.lower():
-            return sect
+    for s in SECTS:
+        if key == _role_key(s.name) or key == _role_key(s.code) or any(key == _role_key(a) for a in s.aliases):
+            return s.name
     return None
 
 
@@ -39,7 +40,8 @@ async def ensure_sect_roles(guild: discord.Guild) -> tuple[list, list, list]:
     """Tạo role cho mọi môn phái còn thiếu (dùng lại role trùng tên nếu đã có). Trả về (mới tạo, đã có, lỗi)."""
     mapping = get_sect_role_map()
     created, existing, failed = [], [], []
-    for sect, (_short, _role, color, _ansi) in SECT_INFO.items():
+    for s in SECTS:
+        sect = s.name
         role = guild.get_role(int(mapping[sect])) if mapping.get(sect) else None
         if not role:
             same = [r for r in guild.roles if not r.managed and sect_of_role_name(r.name) == sect]
@@ -50,7 +52,7 @@ async def ensure_sect_roles(guild: discord.Guild) -> tuple[list, list, list]:
             try:
                 role = await guild.create_role(
                     name=sect,
-                    colour=discord.Colour(color),
+                    colour=discord.Colour(s.color),
                     mentionable=True,
                     reason="Tạo role môn phái tự động",
                 )
@@ -116,14 +118,16 @@ async def sync_all_sect_roles(guild: discord.Guild) -> dict:
 
 
 def sect_options(current: str = None) -> list:
+    cur_norm = normalize_sect(current or "")
     return [
         discord.SelectOption(
-            label=sect,
-            value=sect,
-            description=f"{short} · {role}",
-            default=(sect == normalize_sect(current or "")),
+            label=s.name,
+            value=s.name,
+            description=f"{s.code} · {s.role}",
+            emoji=sect_emoji(s.name),
+            default=(s.name == cur_norm),
         )
-        for sect, (short, role, _color, _ansi) in SECT_INFO.items()
+        for s in SECTS
     ][:25]
 
 
@@ -136,8 +140,8 @@ async def apply_sect_change(interaction: discord.Interaction, ign: str, new_sect
     old = normalize_sect(row["clazz"])
     db.execute("UPDATE members SET clazz = ?, updated_at = ? WHERE ign = ?", (new_sect, now(), row["ign"]))
     db.commit()
-    _short, role_name, _color, _ansi = get_sect(new_sect)
-    msg = f"**{row['ign']}**: `{old}` -> **{new_sect}** (*{role_name}*)"
+    s = get_sect(new_sect)
+    msg = f"**{row['ign']}**: {sect_badge(old)} {old} -> {sect_badge(new_sect)} **{new_sect}** (*{s.role}*)"
     if row["discord_id"]:
         res = await sync_sect_role(interaction.guild or get_main_guild(), row["discord_id"])
         if res == "ok":
@@ -152,10 +156,10 @@ class SectPickerView(discord.ui.LayoutView):
     def __init__(self, ign: str, current: str):
         super().__init__(timeout=300)
         self.ign = ign
-        box = discord.ui.Container(accent_colour=discord.Colour(get_sect(current)[2]))
+        box = discord.ui.Container(accent_colour=discord.Colour(get_sect(current).color))
         box.add_item(
             discord.ui.TextDisplay(
-                f"## Đổi Môn Phái\n**{ign}** đang là `{normalize_sect(current)}`.\n"
+                f"## Đổi Môn Phái\n**{ign}** đang là {sect_badge(current)} **{normalize_sect(current)}**.\n"
                 "Chọn môn phái mới bên dưới, bot sẽ tự đổi role môn phái cho bạn."
             )
         )
@@ -178,6 +182,10 @@ class SectPickerView(discord.ui.LayoutView):
         row = discord.ui.ActionRow()
         row.add_item(sel)
         box.add_item(row)
+
+        close_row = discord.ui.ActionRow()
+        close_row.add_item(make_close_button(self))
+        box.add_item(close_row)
         self.add_item(box)
 
 

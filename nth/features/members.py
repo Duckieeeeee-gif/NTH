@@ -6,9 +6,10 @@ from datetime import datetime
 import discord
 from discord import app_commands
 
-from nth.client import bot, simple_layout
-from nth.config import SECT_INFO, VN, fold, now, rank_badge
+from nth.client import bot, make_close_button, simple_layout
+from nth.config import VN, fold, now, rank_badge
 from nth.db import db, get_member_rank, set_setting
+from nth.sects import SECTS, sect_badge, sect_matches_query, sect_plain_tag
 from nth.services.csv_import import build_import_result_layout, effective_pending, process_csv_import
 from nth.services.roles import (
     apply_sect_change,
@@ -33,7 +34,7 @@ def member_choices(current: str, only_free: bool = False, owner_id: int = None):
             continue
         if only_free and r["discord_id"]:
             continue
-        if key and key not in fold(r["ign"]) and key not in fold(r["clazz"]):
+        if key and key not in fold(r["ign"]) and not sect_matches_query(r["clazz"], key):
             continue
         out.append(r)
     return out
@@ -41,7 +42,7 @@ def member_choices(current: str, only_free: bool = False, owner_id: int = None):
 
 def format_autocomplete_label(r: sqlite3.Row) -> str:
     status_txt = "Đã nhận" if r["discord_id"] else "Trống"
-    return f"[{r['clazz']}] {r['ign']} — LC {r['power']:,} ({status_txt})"[:100]
+    return f"{sect_plain_tag(r['clazz'])} {r['ign']} — LC {r['power']:,} ({status_txt})"[:100]
 
 
 @bot.tree.command(
@@ -132,7 +133,7 @@ async def huybaodanh(interaction: discord.Interaction, ten: str):
     db.execute("UPDATE members SET discord_id = NULL WHERE ign = ?", (row["ign"],))
     db.commit()
     await interaction.response.send_message(
-        f"Đã hủy liên kết Discord khỏi nhân vật **{row['ign']}** (`{row['clazz']}`).",
+        f"Đã hủy liên kết Discord khỏi nhân vật **{row['ign']}** ({sect_badge(row['clazz'])} {row['clazz']}).",
         ephemeral=True,
     )
 
@@ -153,7 +154,7 @@ async def tracuu(interaction: discord.Interaction, ten: str):
     all_rows = db.execute("SELECT * FROM members ORDER BY power DESC").fetchall()
     rows = [r for r in all_rows if r["ign"].lower() == ten.lower()]
     if not rows:
-        rows = [r for r in all_rows if key in fold(r["ign"]) or key in fold(r["clazz"])][:10]
+        rows = [r for r in all_rows if key in fold(r["ign"]) or sect_matches_query(r["clazz"], key)][:10]
 
     if not rows:
         await interaction.response.send_message("Không tìm thấy thành viên nào khớp với từ khóa.", ephemeral=True)
@@ -163,6 +164,7 @@ async def tracuu(interaction: discord.Interaction, ten: str):
         await interaction.response.send_message(view=ProfileLayout(rows[0]), ephemeral=True)
         return
 
+    view = discord.ui.LayoutView(timeout=180)
     box = discord.ui.Container(accent_colour=discord.Colour(0x3498DB))
     box.add_item(discord.ui.TextDisplay(f"## Kết Quả Tra Cứu: \"{ten}\" ({len(rows)} người)"))
     box.add_item(discord.ui.Separator())
@@ -172,10 +174,12 @@ async def tracuu(interaction: discord.Interaction, ten: str):
         who = f"<@{r['discord_id']}>" if r["discord_id"] else "*Chưa báo danh*"
         ntk = f" · NTK `{r['ntk_partner']}`" if r["ntk_partner"] else ""
         lines.append(
-            f"{rank_badge(rank)} **{r['ign']}** · `{r['clazz']}` (Lv.{r['level']}) · LC **{r['power']:,}**{ntk} — {who}"
+            f"{rank_badge(rank)} {sect_badge(r['clazz'])} **{r['ign']}** (Lv.{r['level']}) · LC **{r['power']:,}**{ntk} — {who}"
         )
     box.add_item(discord.ui.TextDisplay("\n".join(lines)))
-    view = discord.ui.LayoutView(timeout=180)
+    close_row = discord.ui.ActionRow()
+    close_row.add_item(make_close_button(view))
+    box.add_item(close_row)
     view.add_item(box)
     await interaction.response.send_message(view=view, ephemeral=True)
 
@@ -228,7 +232,7 @@ async def nhap(
     raw = (await file.read()).decode("utf-8-sig", errors="replace")
     diff = process_csv_import(raw, xoa_nguoi_da_roi=xoa_nguoi_da_roi)
     await sync_all_sect_roles(interaction.guild)
-    view = build_import_result_layout(diff)
+    view = build_import_result_layout(diff, closable=True)
     await interaction.followup.send(view=view, ephemeral=True)
 
 
@@ -335,7 +339,7 @@ async def tao_role_phai(interaction: discord.Interaction):
     res = await sync_all_sect_roles(interaction.guild)
     mapping = get_sect_role_map()
     lines = ["## Role Môn Phái"]
-    lines.append(" ".join(f"<@&{mapping[s]}>" for s in SECT_INFO if mapping.get(s)))
+    lines.append(" ".join(f"<@&{mapping[s.name]}>" for s in SECTS if mapping.get(s.name)))
     if created:
         lines.append(f"**Tạo mới:** {', '.join(created)}")
     if existing:
@@ -349,12 +353,12 @@ async def tao_role_phai(interaction: discord.Interaction):
     if res["fail"]:
         lines.append("-# Lỗi gắn role: vào Server Settings -> Roles, kéo role của Bot lên **trên** các role môn phái.")
     lines.append("-# Từ giờ bot tự đổi role khi thành viên đổi phái, báo danh, hoặc khi bạn nhập danh sách mới.")
-    await interaction.followup.send(view=simple_layout("\n".join(lines), 0x9B59B6), ephemeral=True)
+    await interaction.followup.send(view=simple_layout("\n".join(lines), 0x9B59B6, closable=True), ephemeral=True)
 
 
 @bot.tree.command(name="doiphai", description="Đổi môn phái nhân vật của bạn (bot tự đổi role môn phái)")
 @app_commands.describe(mon_phai="Môn phái mới", nhan_vat="Nhân vật cần đổi (bỏ trống = nhân vật chính của bạn)")
-@app_commands.choices(mon_phai=[app_commands.Choice(name=k, value=k) for k in SECT_INFO][:25])
+@app_commands.choices(mon_phai=[app_commands.Choice(name=f"[{s.code}] {s.name}", value=s.name) for s in SECTS][:25])
 @app_commands.guild_only()
 async def doiphai(interaction: discord.Interaction, mon_phai: app_commands.Choice[str], nhan_vat: str = None):
     if nhan_vat:
@@ -383,7 +387,7 @@ async def doiphai_autocomplete(interaction: discord.Interaction, current: str):
         ).fetchall()
     key = fold(current)
     return [
-        app_commands.Choice(name=f"{r['ign']} · {r['clazz']}"[:100], value=r["ign"][:100])
+        app_commands.Choice(name=f"{sect_plain_tag(r['clazz'])} {r['ign']}"[:100], value=r["ign"][:100])
         for r in rows
         if not key or key in fold(r["ign"])
     ][:25]

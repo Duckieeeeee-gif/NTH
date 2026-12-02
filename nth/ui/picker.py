@@ -2,9 +2,10 @@ import sqlite3
 
 import discord
 
-from nth.client import bot
-from nth.config import fold, normalize_sect, now, to_int
+from nth.client import bot, make_close_button
+from nth.config import fold, now, to_int
 from nth.db import db, get_setting, upsert_member, upsert_rsvp
+from nth.sects import normalize_sect, sect_badge, sect_emoji, sect_matches_query, sect_plain_tag
 from nth.services.roles import grant_member_role_and_nick, sect_options
 from nth.ui.profile import ProfileLayout
 
@@ -166,15 +167,18 @@ class RequestJoinModal(discord.ui.Modal):
             except discord.HTTPException:
                 pass
 
+        view = discord.ui.LayoutView(timeout=180)
         box = discord.ui.Container(accent_colour=discord.Colour(0xF39C12))
         box.add_item(
             discord.ui.TextDisplay(
                 "## Đã Gửi Yêu Cầu Chờ Quản Lý Duyệt\n"
-                f"Nhân vật **{ign}** (`{clazz}` · Lực chiến: `{power:,}`) chưa có trong danh sách CSV hiện tại.\n"
+                f"Nhân vật **{ign}** ({sect_badge(clazz)} {clazz} · Lực chiến: `{power:,}`) chưa có trong danh sách CSV hiện tại.\n"
                 "Hệ thống đã gửi thông báo cho **Ban Quản Lý** duyệt. Ngay khi được duyệt, bạn sẽ tự động được cấp Role thành viên bang."
             )
         )
-        view = discord.ui.LayoutView(timeout=180)
+        close_row = discord.ui.ActionRow()
+        close_row.add_item(make_close_button(view))
+        box.add_item(close_row)
         view.add_item(box)
         if self.is_initial:
             await interaction.response.send_message(view=view, ephemeral=True)
@@ -196,7 +200,7 @@ class AdminApprovalLayout(discord.ui.LayoutView):
                 f"## Yêu Cầu Xin Vào Bang Mới (#{req_id})\n"
                 f"**Tài khoản Discord:** <@{req['discord_id']}>\n"
                 f"**Tên nhân vật:** **{req['ign']}**\n"
-                f"**Môn phái:** `{req['clazz']}` · **Lực chiến:** `{req['power']:,}`\n"
+                f"**Môn phái:** {sect_badge(req['clazz'])} {req['clazz']} · **Lực chiến:** `{req['power']:,}`\n"
                 f"**Gửi lúc:** `{req['created_at']}`"
             )
         )
@@ -255,7 +259,7 @@ async def handle_approval_action(interaction: discord.Interaction, req_id: int, 
         box.add_item(
             discord.ui.TextDisplay(
                 f"## Đã Duyệt Thành Viên Vào Bang (#{req_id})\n"
-                f"Nhân vật **{req['ign']}** (`{req['clazz']}`) đã được gắn cho <@{req['discord_id']}>.\n"
+                f"Nhân vật **{req['ign']}** ({sect_badge(req['clazz'])} {req['clazz']}) đã được gắn cho <@{req['discord_id']}>.\n"
                 f"**Người duyệt:** <@{interaction.user.id}>\n"
                 + ("\n".join(notes) if notes else "")
             )
@@ -318,7 +322,7 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
         for r in rows:
             if self.mode == "ntk" and r["discord_id"] == self.user_id:
                 continue
-            if key and key not in fold(r["ign"]) and key not in fold(r["clazz"]):
+            if key and key not in fold(r["ign"]) and not sect_matches_query(r["clazz"], key):
                 continue
             out.append(r)
         if key:
@@ -365,7 +369,7 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
             )
         else:
             color = 0x5865F2
-            cur_char = f"**{me['ign']}** (`{me['clazz']}`)" if me else "*Chưa báo danh*"
+            cur_char = f"{sect_badge(me['clazz'])} **{me['ign']}** ({me['clazz']})" if me else "*Chưa báo danh*"
             title = "## Chọn Nhân Vật Của Bạn Trong Danh Sách Bang"
             desc = (
                 f"**Nhân vật hiện tại:** {cur_char}\n"
@@ -387,7 +391,7 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
                 box.add_item(
                     discord.ui.TextDisplay(
                         f"**Tìm thấy 1 nhân vật khớp:**\n"
-                        f"**{r['ign']}** · `{r['clazz']}` · LC: **{r['power']:,}**{ntk_note}"
+                        f"{sect_badge(r['clazz'])} **{r['ign']}** · {r['clazz']} · LC: **{r['power']:,}**{ntk_note}"
                     )
                 )
                 confirm_btn = discord.ui.Button(
@@ -404,7 +408,7 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
                 box.add_item(
                     discord.ui.TextDisplay(
                         f"**Tìm thấy 1 nhân vật khớp:**\n"
-                        f"**{r['ign']}** · `{r['clazz']}` · LC: **{r['power']:,}** · Lv.{r['level']}{owner_note}"
+                        f"{sect_badge(r['clazz'])} **{r['ign']}** · {r['clazz']} · LC: **{r['power']:,}** · Lv.{r['level']}{owner_note}"
                     )
                 )
                 confirm_btn = discord.ui.Button(
@@ -433,9 +437,10 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
                         ntk_tag = f" [Đang nối: {r['ntk_partner']}]" if r["ntk_partner"] else ""
                         options.append(
                             discord.SelectOption(
-                                label=f"{r['ign']} · {r['clazz']}"[:100],
+                                label=f"{sect_plain_tag(r['clazz'])} {r['ign']}"[:100],
                                 description=f"Lực chiến: {r['power']:,}{ntk_tag}"[:100],
                                 value=r["ign"][:100],
+                                emoji=sect_emoji(r["clazz"]),
                                 default=is_current,
                             )
                         )
@@ -444,9 +449,10 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
                         tag = " (Của bạn)" if is_mine else (" (Đã có chủ)" if r["discord_id"] else "")
                         options.append(
                             discord.SelectOption(
-                                label=f"{r['ign']} · {r['clazz']}{tag}"[:100],
+                                label=f"{sect_plain_tag(r['clazz'])} {r['ign']}{tag}"[:100],
                                 description=f"Lực chiến: {r['power']:,} · Lv.{r['level']}"[:100],
                                 value=r["ign"][:100],
+                                emoji=sect_emoji(r["clazz"]),
                                 default=is_mine,
                             )
                         )
@@ -494,20 +500,15 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
             btn_request = discord.ui.Button(label="Điền thông tin", style=sec)
             btn_request.callback = self.open_request_modal
             ctrl_row.add_item(btn_request)
+        elif me and me["ntk_partner"]:
+            btn_clear_ntk = discord.ui.Button(
+                label=f"Gỡ Nhất Tuyến Khiên ({me['ntk_partner'][:14]})",
+                style=sec,
+            )
+            btn_clear_ntk.callback = self.on_clear_ntk
+            ctrl_row.add_item(btn_clear_ntk)
 
-            if me and len(ctrl_row.children) < 5:
-                btn_unclaim = discord.ui.Button(label="Hủy báo danh", style=discord.ButtonStyle.danger)
-                btn_unclaim.callback = self.on_unclaim
-                ctrl_row.add_item(btn_unclaim)
-        else:
-            if me and me["ntk_partner"]:
-                btn_clear_ntk = discord.ui.Button(
-                    label=f"Gỡ Nhất Tuyến Khiên ({me['ntk_partner'][:14]})",
-                    style=discord.ButtonStyle.danger,
-                )
-                btn_clear_ntk.callback = self.on_clear_ntk
-                ctrl_row.add_item(btn_clear_ntk)
-
+        ctrl_row.add_item(make_close_button(self))
         box.add_item(ctrl_row)
         self.add_item(box)
 
@@ -526,25 +527,6 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
 
     async def open_request_modal(self, interaction: discord.Interaction):
         await interaction.response.send_modal(RequestJoinModal(event_id=self.event_id))
-
-    async def on_unclaim(self, interaction: discord.Interaction):
-        from nth.client import simple_layout
-        from nth.features.events import refresh_message
-
-        await interaction.response.defer(thinking=False)
-        db.execute("UPDATE members SET discord_id = NULL WHERE discord_id = ?", (self.user_id,))
-        db.commit()
-        if self.event_id:
-            ev = db.execute("SELECT * FROM events WHERE id = ?", (self.event_id,)).fetchone()
-            if ev:
-                await refresh_message(ev)
-        self.stop()
-        try:
-            await interaction.delete_original_response()
-        except discord.HTTPException:
-            await interaction.edit_original_response(
-                view=simple_layout("Đã hủy liên kết nhân vật của bạn.", 0x95A5A6, timeout=60)
-            )
 
     async def on_clear_ntk(self, interaction: discord.Interaction):
         from nth.features.events import refresh_message

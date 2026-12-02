@@ -8,7 +8,7 @@ from datetime import datetime
 import discord
 from discord import app_commands
 
-from nth.client import bot, is_guild_admin, resolve_guild, simple_layout
+from nth.client import bot, is_guild_admin, make_close_button, resolve_guild, simple_layout
 from nth.config import VN, fold
 from nth.db import DBIntegrityError, PRIMARY_MEMBER_SQL, db
 
@@ -113,11 +113,12 @@ def save_draw(event, user_id: int, resolved: dict, pool: list, winners: list) ->
     return cur.lastrowid
 
 
-def build_draw_layout(row) -> discord.ui.LayoutView:
+def build_draw_layout(row, closable: bool = False) -> discord.ui.LayoutView:
     cats = json.loads(row["categories"])
     pool = json.loads(row["pool"])
     winners = json.loads(row["winners"])
 
+    view = discord.ui.LayoutView(timeout=300 if closable else None)
     box = discord.ui.Container(accent_colour=discord.Colour(0xF1C40F))
     box.add_item(discord.ui.TextDisplay("## Kết Quả Quay Thẻ Tháng"))
     head = []
@@ -150,8 +151,11 @@ def build_draw_layout(row) -> discord.ui.LayoutView:
         )
     box.add_item(discord.ui.TextDisplay("### Danh Sách Tham Gia Quay\n" + "\n".join(lines)))
     box.add_item(discord.ui.TextDisplay(RULES_NOTE + "\n-# Kết quả không thể chỉnh sửa."))
+    if closable:
+        close_row = discord.ui.ActionRow()
+        close_row.add_item(make_close_button(view))
+        box.add_item(close_row)
 
-    view = discord.ui.LayoutView(timeout=None)
     view.add_item(box)
     return view
 
@@ -218,16 +222,11 @@ class DrawPreviewLayout(discord.ui.LayoutView):
             label="Quay ngay", style=discord.ButtonStyle.success, disabled=(len(pool) == 0)
         )
         btn_go.callback = self.on_go
-        btn_cancel = discord.ui.Button(label="Hủy", style=discord.ButtonStyle.secondary)
-        btn_cancel.callback = self.on_cancel
         row = discord.ui.ActionRow()
         row.add_item(btn_go)
-        row.add_item(btn_cancel)
+        row.add_item(make_close_button(self))
         box.add_item(row)
         self.add_item(box)
-
-    async def on_cancel(self, interaction: discord.Interaction):
-        await interaction.response.edit_message(view=simple_layout("Đã hủy, chưa quay thưởng."))
 
     async def on_go(self, interaction: discord.Interaction):
         guild = resolve_guild(interaction)
@@ -365,7 +364,7 @@ async def lich_su_quay(interaction: discord.Interaction, luot: int = None):
         if not row:
             await interaction.response.send_message("Không có lượt quay này.", ephemeral=True)
             return
-        await interaction.response.send_message(view=build_draw_layout(row), ephemeral=True)
+        await interaction.response.send_message(view=build_draw_layout(row, closable=True), ephemeral=True)
         return
 
     rows = db.execute("SELECT * FROM lottery_draws ORDER BY id DESC LIMIT 10").fetchall()
@@ -382,5 +381,6 @@ async def lich_su_quay(interaction: discord.Interaction, luot: int = None):
         + "\n-# Gõ `/lich_su_quay luot:<số>` để xem danh sách tham gia quay của từng lượt.",
         0xF1C40F,
         timeout=180,
+        closable=True,
     )
     await interaction.response.send_message(view=view, ephemeral=True)

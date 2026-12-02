@@ -1,6 +1,6 @@
 import discord
 
-from nth.client import bot
+from nth.client import bot, make_close_button
 from nth.config import BRAND_FOOTER
 
 HELP_SECTIONS = [
@@ -70,8 +70,8 @@ class HelpLayout(discord.ui.LayoutView):
                 )
             )
 
+        row = discord.ui.ActionRow()
         if len(sections) > 1:
-            row = discord.ui.ActionRow()
             for k, label, _c, _i in sections:
                 b = discord.ui.Button(
                     label=label,
@@ -79,7 +79,8 @@ class HelpLayout(discord.ui.LayoutView):
                 )
                 b.callback = self._go(k)
                 row.add_item(b)
-            box.add_item(row)
+        row.add_item(make_close_button(self))
+        box.add_item(row)
         box.add_item(discord.ui.TextDisplay(BRAND_FOOTER + " · Bấm vào tên lệnh để dùng ngay"))
         self.add_item(box)
 

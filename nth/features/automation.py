@@ -7,7 +7,7 @@ from datetime import datetime
 import discord
 from discord import app_commands
 
-from nth.client import bot
+from nth.client import bot, make_close_button
 from nth.config import VN, progress_bar, rank_badge
 from nth.db import db, get_setting, set_setting
 from nth.features.events import EventLayout, next_saturday_20h
@@ -236,6 +236,7 @@ async def cauhinh_tudong(
     set_setting("report_hour_mon", gio_bao_cao_thu_2.strip())
     set_setting("auto_create_event", "1" if tu_mo_bang_chien else "0")
 
+    view = discord.ui.LayoutView(timeout=180)
     box = discord.ui.Container(accent_colour=discord.Colour(0x2ECC71))
     box.add_item(discord.ui.TextDisplay("## Đã Lưu Cấu Hình Tự Động Hàng Tuần"))
     box.add_item(discord.ui.Separator())
@@ -249,7 +250,9 @@ async def cauhinh_tudong(
             "-# Mẹo: Bạn có thể gõ `/test_tudong` để thử nghiệm ngay việc Bot nhắn DM hoặc đăng báo cáo."
         )
     )
-    view = discord.ui.LayoutView(timeout=180)
+    close_row = discord.ui.ActionRow()
+    close_row.add_item(make_close_button(view))
+    box.add_item(close_row)
     view.add_item(box)
     await interaction.response.send_message(view=view, ephemeral=True)
 

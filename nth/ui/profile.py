@@ -2,8 +2,10 @@ import sqlite3
 
 import discord
 
-from nth.config import get_sect, now, to_int
+from nth.client import make_close_button
+from nth.config import now, to_int
 from nth.db import db, get_member_rank
+from nth.sects import get_sect, sect_badge
 from nth.services.roles import SectPickerView
 
 
@@ -55,13 +57,17 @@ class ProfileLayout(discord.ui.LayoutView):
     def __init__(self, row: sqlite3.Row, header_title: str = "Hồ Sơ Bang Chúng", extra_notes: list[str] = None):
         super().__init__(timeout=300)
         ign = row["ign"]
-        _short, role_name, color, _ansi = get_sect(row["clazz"])
+        sect = get_sect(row["clazz"])
         rank, total = get_member_rank(ign)
         who = f"<@{row['discord_id']}>" if row["discord_id"] else "*Chưa liên kết Discord*"
         ntk = f"**{row['ntk_partner']}**" if row["ntk_partner"] else "*Chưa gắn*"
 
-        box = discord.ui.Container(accent_colour=discord.Colour(color))
-        box.add_item(discord.ui.TextDisplay(f"## {header_title}\n### {ign} · `{row['clazz']}` (*{role_name}*)"))
+        box = discord.ui.Container(accent_colour=discord.Colour(sect.color))
+        box.add_item(
+            discord.ui.TextDisplay(
+                f"## {header_title}\n### {sect_badge(row['clazz'])} {ign} · {row['clazz']} (*{sect.role}*)"
+            )
+        )
         box.add_item(discord.ui.Separator())
 
         stats_text = (
@@ -112,6 +118,7 @@ class ProfileLayout(discord.ui.LayoutView):
         btn_sect.callback = on_sect
         sect_row = discord.ui.ActionRow()
         sect_row.add_item(btn_sect)
+        sect_row.add_item(make_close_button(self))
         box.add_item(sect_row)
         box.add_item(discord.ui.TextDisplay(f"-# Cập nhật lần cuối: {row['updated_at']} · Nghịch Thủy Hàn"))
         self.add_item(box)

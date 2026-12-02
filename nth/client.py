@@ -7,12 +7,39 @@ from nth.config import GUILD_ID, log
 from nth.db import db, get_setting
 
 
-def simple_layout(text: str, color: int = 0x95A5A6, timeout: int = 300) -> discord.ui.LayoutView:
+def simple_layout(
+    text: str, color: int = 0x95A5A6, timeout: int = 300, closable: bool = False
+) -> discord.ui.LayoutView:
     box = discord.ui.Container(accent_colour=discord.Colour(color))
     box.add_item(discord.ui.TextDisplay(text))
     view = discord.ui.LayoutView(timeout=timeout)
+    if closable:
+        row = discord.ui.ActionRow()
+        row.add_item(make_close_button(view))
+        box.add_item(row)
     view.add_item(box)
     return view
+
+
+async def close_ephemeral(interaction: discord.Interaction, view: discord.ui.LayoutView = None):
+    """Đóng tin nhắn ẩn (xóa nếu Discord hỗ trợ, không thì thu gọn thành thông báo ngắn)."""
+    if view is not None:
+        view.stop()
+    await interaction.response.defer(thinking=False)
+    try:
+        await interaction.delete_original_response()
+    except discord.HTTPException:
+        await interaction.edit_original_response(view=simple_layout("Đã đóng.", 0x95A5A6, timeout=30))
+
+
+def make_close_button(view: discord.ui.LayoutView = None, label: str = "Đóng") -> discord.ui.Button:
+    btn = discord.ui.Button(label=label, style=discord.ButtonStyle.danger)
+
+    async def _on_close(interaction: discord.Interaction):
+        await close_ephemeral(interaction, view)
+
+    btn.callback = _on_close
+    return btn
 
 
 class Bot(discord.Client):

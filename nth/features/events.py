@@ -6,9 +6,10 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
-from nth.client import bot, get_main_guild
-from nth.config import VN, short_class
+from nth.client import bot, get_main_guild, make_close_button
+from nth.config import VN
 from nth.db import PRIMARY_MEMBER_SQL, db, get_setting, set_setting, upsert_rsvp
+from nth.sects import sect_badge
 from nth.services.backup import send_backup_to_admin
 from nth.services.roles import sect_roles_enabled, sync_all_sect_roles
 from nth.ui.picker import InteractiveMemberPicker, SearchNameModal
@@ -94,12 +95,12 @@ def event_stats(event_id: int) -> dict:
 
 
 def roster_line(i: int, r, mark_unlinked: bool = False) -> str:
-    sect = short_class(r["clazz"])
+    badge = sect_badge(r["clazz"])
     ntk = f" · NTK `{r['ntk_partner']}`" if r["ntk_partner"] else ""
     flag = " *(chưa báo danh)*" if (mark_unlinked and not r["discord_id"]) else ""
     mode = r["mode"] if "mode" in r.keys() else ""
     mode_tag = {"pvp": " `PVP`", "pve": " `PVE`"}.get(mode, "")
-    return f"`{i:>2}.` `[{sect}]` **{r['ign']}** (`{r['power'] // 1000}k`){mode_tag}{ntk}{flag}"
+    return f"`{i:>2}.` {badge} **{r['ign']}** (`{r['power'] // 1000}k`){mode_tag}{ntk}{flag}"
 
 
 def paginate_roster(rows, budget: int = ROSTER_PAGE_BUDGET, mark_unlinked: bool = False) -> list:
@@ -140,6 +141,9 @@ class RosterLayout(discord.ui.LayoutView):
         box = discord.ui.Container(accent_colour=discord.Colour(0x3498DB))
         if not ev:
             box.add_item(discord.ui.TextDisplay("Sự kiện không còn tồn tại."))
+            close_row = discord.ui.ActionRow()
+            close_row.add_item(make_close_button(self))
+            box.add_item(close_row)
             self.add_item(box)
             return
 
@@ -186,6 +190,10 @@ class RosterLayout(discord.ui.LayoutView):
             for b in (first, prev, ind, nxt, last):
                 nav.add_item(b)
             box.add_item(nav)
+
+        close_row = discord.ui.ActionRow()
+        close_row.add_item(make_close_button(self))
+        box.add_item(close_row)
         self.add_item(box)
 
     def make_tab(self, key: str):
@@ -307,6 +315,7 @@ async def handle_click(interaction: discord.Interaction, event_id: int, key: str
         if sent:
             set_setting(f"ping_last_{event_id}", str(int(time.time())))
 
+        view = discord.ui.LayoutView(timeout=180)
         box = discord.ui.Container(accent_colour=discord.Colour(0x2ECC71 if sent == len(msgs) else 0xE74C3C))
         if sent == len(msgs):
             box.add_item(discord.ui.TextDisplay(f"## Bot đã tag nhắc nhở {len(mentions)} người"))
@@ -325,7 +334,9 @@ async def handle_click(interaction: discord.Interaction, event_id: int, key: str
                     + ", ".join(unlinked[:35])
                 )
             )
-        view = discord.ui.LayoutView(timeout=180)
+        close_row = discord.ui.ActionRow()
+        close_row.add_item(make_close_button(view))
+        box.add_item(close_row)
         view.add_item(box)
         await interaction.followup.send(view=view, ephemeral=True)
         return

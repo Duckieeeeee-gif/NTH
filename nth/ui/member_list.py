@@ -1,7 +1,9 @@
 import discord
 
-from nth.config import fit, get_sect, progress_bar, rank_badge, short_class
+from nth.client import make_close_button
+from nth.config import fit, progress_bar, rank_badge
 from nth.db import db
+from nth.sects import get_sect, sect_badge, sect_emoji, sect_inline, sect_plain_tag
 from nth.services.discord_cache import ensure_discord_names, get_discord_names, uncached_discord_ids
 
 PAGE_SIZE = 15
@@ -71,7 +73,7 @@ class ListLayout(discord.ui.LayoutView):
         for r in rows:
             sect_counts[r["clazz"]] = sect_counts.get(r["clazz"], 0) + 1
         sect_summary = "  ".join(
-            f"**{short_class(k)}** `{v}`"
+            f"{sect_inline(k)} `{v}`"
             for k, v in sorted(sect_counts.items(), key=lambda x: -x[1])[:7]
         )
 
@@ -84,7 +86,7 @@ class ListLayout(discord.ui.LayoutView):
         if self.clazz:
             title += f" · Phái {self.clazz}"
 
-        accent = get_sect(self.clazz)[2] if self.clazz else (0xE67E22 if self.filter_mode == "pending" else 0x5865F2)
+        accent = get_sect(self.clazz).color if self.clazz else (0xE67E22 if self.filter_mode == "pending" else 0x5865F2)
 
         box = discord.ui.Container(accent_colour=discord.Colour(accent))
         header_text = (
@@ -149,7 +151,7 @@ class ListLayout(discord.ui.LayoutView):
                     who = "`Chưa báo danh`"
                 ntk = f" · NTK `{r['ntk_partner']}`" if r["ntk_partner"] else ""
                 lines.append(
-                    f"{rank_badge(i)} **{r['ign']}** · `{r['clazz']}` · LC **{r['power']:,}**{ntk} — {who}"
+                    f"{rank_badge(i)} {sect_badge(r['clazz'])} **{r['ign']}** · LC **{r['power']:,}**{ntk} — {who}"
                 )
             body = "\n".join(lines)
         else:
@@ -166,7 +168,7 @@ class ListLayout(discord.ui.LayoutView):
             for i, r in enumerate(chunk, start=self.page * PAGE_SIZE + 1):
                 dot = f"{GREEN}+{R}" if r["discord_id"] else f"{GRAY}-{R}"
                 rk_col = GOLD if i <= 3 else "\u001b[0;37m"
-                _, _, _, sect_ansi = get_sect(r["clazz"])
+                sect_ansi = get_sect(r["clazz"]).ansi
                 pwr_str = f"{r['power']:,}"
                 lines.append(
                     f"{rk_col}{i:>2}{R} {dot} {BOLD}{fit(r['ign'], 15):<15}{R} "
@@ -227,14 +229,23 @@ class ListLayout(discord.ui.LayoutView):
             discord.SelectOption(label="Tất cả môn phái", value="__all__", default=(self.clazz is None))
         ]
         for c in classes[:24]:
-            _, role, _, _ = get_sect(c)
+            s = get_sect(c)
             class_opts.append(
-                discord.SelectOption(label=f"{c} ({role})", value=c, default=(c == self.clazz))
+                discord.SelectOption(
+                    label=f"{sect_plain_tag(c)} {c} ({s.role})"[:100],
+                    value=c,
+                    emoji=sect_emoji(c),
+                    default=(c == self.clazz),
+                )
             )
         self.class_select = discord.ui.Select(placeholder="Lọc theo môn phái...", options=class_opts)
         self.class_select.callback = self.on_class
         class_row.add_item(self.class_select)
         box.add_item(class_row)
+
+        close_row = discord.ui.ActionRow()
+        close_row.add_item(make_close_button(self))
+        box.add_item(close_row)
 
         box.add_item(
             discord.ui.TextDisplay(

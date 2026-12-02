@@ -6,8 +6,10 @@ import time
 
 import discord
 
-from nth.config import fold, normalize_sect, now, to_int
+from nth.client import make_close_button
+from nth.config import fold, now, to_int
 from nth.db import db, get_setting, set_setting, upsert_member
+from nth.sects import normalize_sect
 
 
 def get_pending_demotions() -> list:
@@ -119,9 +121,12 @@ def process_csv_import(raw_text: str, xoa_nguoi_da_roi: bool = True) -> dict:
     return diff_data
 
 
-def build_import_result_layout(diff: dict, title: str = "## Nhập Danh Sách Bang Thành Công") -> discord.ui.LayoutView:
+def build_import_result_layout(
+    diff: dict, title: str = "## Nhập Danh Sách Bang Thành Công", closable: bool = False
+) -> discord.ui.LayoutView:
     from nth.ui.demote import DemoteLayout
 
+    view = discord.ui.LayoutView(timeout=300)
     box = discord.ui.Container(accent_colour=discord.Colour(0x2ECC71))
     box.add_item(discord.ui.TextDisplay(title))
     box.add_item(
@@ -176,8 +181,13 @@ def build_import_result_layout(diff: dict, title: str = "## Nhập Danh Sách Ba
         btn_demote.callback = open_demote
         demote_row = discord.ui.ActionRow()
         demote_row.add_item(btn_demote)
+        if closable:
+            demote_row.add_item(make_close_button(view))
         box.add_item(demote_row)
+    elif closable:
+        close_row = discord.ui.ActionRow()
+        close_row.add_item(make_close_button(view))
+        box.add_item(close_row)
 
-    view = discord.ui.LayoutView(timeout=300)
     view.add_item(box)
     return view
