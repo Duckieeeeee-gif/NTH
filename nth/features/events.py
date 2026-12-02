@@ -89,7 +89,7 @@ def event_stats(event_id: int) -> dict:
             "### Bạn đánh PVP hay PVE?\n"
             f"**PVP** `{pvp}`   ·   **PVE (Đẩy trụ)** `{pve}`   ·   Chưa chọn `{no_mode}`"
         ),
-        "late_line": f"**Đi trễ / Dự bị:** `{late}` người   *(Sẵn sàng vào thay khi thiếu người)*",
+        "late_line": f"**Đi trễ / Dự bị:** `{late}` người",
     }
 
 
@@ -461,7 +461,7 @@ class EventLayout(discord.ui.LayoutView):
         box.add_item(discord.ui.Separator())
 
         row = discord.ui.ActionRow()
-        row.add_item(make_button(event_id, "baodanh_ui", "Báo danh", discord.ButtonStyle.secondary))
+        row.add_item(make_button(event_id, "baodanh_ui", "Báo danh", discord.ButtonStyle.success))
         row.add_item(make_button(event_id, "list", "Danh sách quân số", discord.ButtonStyle.primary))
         row.add_item(make_button(event_id, "ping", "Tag nhắc nhở", discord.ButtonStyle.secondary))
         box.add_item(row)
