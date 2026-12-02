@@ -1751,12 +1751,19 @@ class ProfileLayout(discord.ui.LayoutView):
 class SearchNameModal(discord.ui.Modal):
     """Modal tìm kiếm nhanh tên nhân vật ngay trong giao diện."""
 
-    def __init__(self, picker_view: "InteractiveMemberPicker"):
-        super().__init__(title="🔍 Tìm kiếm tên nhân vật")
+    def __init__(self, picker_view: "InteractiveMemberPicker", is_initial: bool = False):
+        if picker_view.mode == "ntk":
+            title = "🧶 Tìm tên Nhất Tuyến Khiên"
+            placeholder = "VD: Quốc, Miêu... (bỏ trống để xem toàn bộ A-Z)"
+        else:
+            title = "🔍 Tìm tên nhân vật báo danh"
+            placeholder = "VD: Quốc, Miêu, Tố Vấn... (bỏ trống để xem tất cả)"
+        super().__init__(title=title)
         self.picker_view = picker_view
+        self.is_initial = is_initial
         self.query_input = discord.ui.TextInput(
             label="Nhập vài chữ trong tên nhân vật",
-            placeholder="Ví dụ: Quốc, Miêu, Tố Vấn... (xóa trống để bỏ lọc)",
+            placeholder=placeholder,
             default=picker_view.search_query,
             required=False,
             max_length=40,
@@ -1764,10 +1771,25 @@ class SearchNameModal(discord.ui.Modal):
         self.add_item(self.query_input)
 
     async def on_submit(self, interaction: discord.Interaction):
-        self.picker_view.search_query = self.query_input.value.strip()
+        query = self.query_input.value.strip()
+        self.picker_view.search_query = query
         self.picker_view.page = 0
+
+        if query:
+            rows = self.picker_view.get_filtered_rows()
+            key = fold(query)
+            exact = [r for r in rows if fold(r["ign"]) == key]
+            if len(exact) == 1:
+                await self.picker_view.apply_selection(
+                    interaction, exact[0]["ign"], send_new=self.is_initial
+                )
+                return
+
         self.picker_view.build_ui()
-        await interaction.response.edit_message(view=self.picker_view)
+        if self.is_initial:
+            await interaction.response.send_message(view=self.picker_view, ephemeral=True)
+        else:
+            await interaction.response.edit_message(view=self.picker_view)
 
 
 class RequestJoinModal(discord.ui.Modal):
@@ -1987,8 +2009,9 @@ async def handle_approval_action(interaction: discord.Interaction, req_id: int, 
 class InteractiveMemberPicker(discord.ui.LayoutView):
     """
     Giao diện chọn tên nhân vật trực tiếp trên UI (Không cần dùng lệnh):
-    - Hiển thị cùng lúc tới 3 thanh chọn (75 thành viên trên 1 trang, chia theo vần A-Z)
-      để người dùng nhìn thấy toàn bộ thành viên trong bang và ấn chọn tích ngay lập tức!
+    - Bấm nút trên bảng sẽ mở thẳng ô tìm kiếm; gõ đúng tên thì xác nhận ngay,
+      khớp 1 kết quả thì hiện nút xác nhận 1 chạm, nhiều kết quả thì hiện danh sách đã lọc.
+    - Bỏ trống ô tìm kiếm để xem toàn bộ danh sách chia theo vần A-Z (tối đa 75 người/trang).
     - mode = "baodanh": Chọn nhân vật của mình -> Vào bang & cấp Role ngay.
     - mode = "ntk": Chọn tên người có Nhất Tuyến Khiên cùng với mình -> Tích dấu ghép cặp.
     """
@@ -1999,6 +2022,7 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
         mode: str = "baodanh",
         event_id: int = None,
         auto_rsvp_status: str = None,
+        build_immediately: bool = True,
     ):
         super().__init__(timeout=300)
         self.user_id = user_id
@@ -2008,7 +2032,8 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
         self.search_query = ""
         self.page = 0
         self.only_unclaimed = False  # chế độ tìm kiếm: hiện cả tên đã có chủ (có gắn nhãn)
-        self.build_ui()
+        if build_immediately:
+            self.build_ui()
 
     def get_filtered_rows(self) -> list[sqlite3.Row]:
         key = fold(self.search_query)
@@ -2022,17 +2047,30 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
             if key and key not in fold(r["ign"]) and key not in fold(r["clazz"]):
                 continue
             out.append(r)
-        # Sắp xếp chuẩn theo bảng chữ cái tiếng Việt (bỏ dấu) để dễ tìm theo vần A-Z
-        out.sort(key=lambda r: fold(r["ign"]))
+        if key:
+            def _rank(r):
+                f_ign = fold(r["ign"])
+                if f_ign == key:
+                    tier = 0
+                elif f_ign.startswith(key):
+                    tier = 1
+                elif f" {key}" in f" {f_ign}":
+                    tier = 2
+                elif key in f_ign:
+                    tier = 3
+                else:
+                    tier = 4
+                return (tier, f_ign)
+            out.sort(key=_rank)
+        else:
+            # Sắp xếp chuẩn theo bảng chữ cái tiếng Việt (bỏ dấu) để dễ tìm theo vần A-Z
+            out.sort(key=lambda r: fold(r["ign"]))
         return out
 
     def build_ui(self):
         self.clear_items()
-        # - Báo danh: chỉ hiện thanh chọn SAU KHI người dùng bấm "Tìm tên nhanh".
-        # - Nhất Tuyến Khiên: hiện đủ danh sách toàn bộ thành viên (A → Z) để tìm tên và chọn tích.
-        show_full_list = (self.mode == "ntk")
-        rows = self.get_filtered_rows() if (self.search_query or show_full_list) else []
-        per_page = 75 if show_full_list else 25  # 75 = 3 thanh chọn, 25 = 1 thanh chọn
+        rows = self.get_filtered_rows()
+        per_page = 25 if self.search_query else 75  # lọc = 1 thanh chọn (25), xem tất cả = 3 thanh chọn (75)
         total_pages = max(1, -(-len(rows) // per_page))
         self.page = max(0, min(self.page, total_pages - 1))
         page_rows = rows[self.page * per_page : (self.page + 1) * per_page]
@@ -2049,7 +2087,7 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
             desc = (
                 f"🎴 **Nhân vật của bạn:** **{me['ign'] if me else 'Chưa báo danh'}**  ·  "
                 f"**Đang nối dây với:** {cur_ntk}\n"
-                "👉 Danh sách toàn bộ thành viên bang được chia theo vần **A → Z** ở các thanh bên dưới. Bạn tìm tên người có **Nhất Tuyến Khiên** với mình rồi **ấn chọn tích** nhé! *(Bấm **🔍 Tìm tên nhanh** nếu muốn lọc cho nhanh)*\n"
+                "👉 Chọn tên người có **Nhất Tuyến Khiên** với bạn ở bên dưới, hoặc bấm **🔍 Tìm lại** để lọc nhanh theo tên.\n"
                 "-# Khi chia Tổ Đội Bang Chiến, hệ thống sẽ ưu tiên xếp 2 người có Nhất Tuyến Khiên vào chung 1 đội."
             )
         else:
@@ -2058,19 +2096,64 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
             title = "## ⚔️ Chọn Nhân Vật Của Bạn Trong Danh Sách Bang"
             desc = (
                 f"👤 **Nhân vật hiện tại:** {cur_char}\n"
-                "👉 Bấm **🔍 Tìm tên nhanh**, gõ vài chữ trong tên nhân vật của bạn rồi chọn đúng tên là **vào bang & nhận Role ngay**!\n"
-                "-# Nếu tên bạn chưa có trong danh sách, hãy bấm nút **📝 Tên chưa có trong list (Chờ quản lý duyệt)** ở dưới."
+                "👉 Chọn đúng nhân vật của bạn ở bên dưới để **vào bang & nhận Role ngay**, hoặc bấm **🔍 Tìm lại** để gõ tên khác.\n"
+                "-# Nếu tên bạn chưa có trong danh sách, hãy bấm nút **📝 Tên chưa có trong list (Chờ duyệt)** ở dưới."
             )
 
         if self.search_query:
-            desc += f"\n🔎 **Đang lọc theo từ khóa:** `{self.search_query}` ({len(rows)} kết quả)"
+            desc += f"\n🔎 **Kết quả cho từ khóa:** `{self.search_query}` (**{len(rows)}** kết quả)"
 
         box = discord.ui.Container(accent_colour=discord.Colour(color))
         box.add_item(discord.ui.TextDisplay(f"{title}\n{desc}"))
         box.add_item(discord.ui.Separator())
 
-        # Chia page_rows (tối đa 75 người) thành 3 thanh Dropdown (mỗi thanh 25 người) theo vần A-Z
-        if page_rows:
+        # Khớp đúng 1 nhân vật khi tìm kiếm -> hiện nút xác nhận 1 chạm thay vì phải mở dropdown
+        if self.search_query and len(rows) == 1:
+            r = rows[0]
+            _, icon, _, _, _ = get_sect(r["clazz"])
+            if self.mode == "ntk":
+                ntk_note = f" · 🧶 Đang nối: `{r['ntk_partner']}`" if r["ntk_partner"] else ""
+                box.add_item(
+                    discord.ui.TextDisplay(
+                        f"🎯 **Tìm thấy 1 nhân vật khớp:**\n"
+                        f"{icon} **{r['ign']}** · `{r['clazz']}` · ⚔️ **{r['power']:,}**{ntk_note}"
+                    )
+                )
+                confirm_btn = discord.ui.Button(
+                    label=f"Chọn Nhất Tuyến Khiên: {r['ign']}"[:80],
+                    emoji="🧶",
+                    style=discord.ButtonStyle.success,
+                )
+            else:
+                is_mine = (r["discord_id"] == self.user_id)
+                owner_note = (
+                    " *(Nhân vật hiện tại của bạn)*"
+                    if is_mine
+                    else (f" *(Đã được <@{r['discord_id']}> nhận)*" if r["discord_id"] else " *(Sẵn sàng nhận ngay)*")
+                )
+                box.add_item(
+                    discord.ui.TextDisplay(
+                        f"🎯 **Tìm thấy 1 nhân vật khớp:**\n"
+                        f"{icon} **{r['ign']}** · `{r['clazz']}` · ⚔️ **{r['power']:,}** · Lv.{r['level']}{owner_note}"
+                    )
+                )
+                confirm_btn = discord.ui.Button(
+                    label=f"Xác nhận chọn: {r['ign']}"[:80],
+                    emoji="✅",
+                    style=discord.ButtonStyle.success,
+                )
+
+            target_ign = r["ign"]
+
+            async def _quick_confirm(interaction: discord.Interaction):
+                await self.apply_selection(interaction, target_ign, send_new=False)
+
+            confirm_btn.callback = _quick_confirm
+            quick_row = discord.ui.ActionRow()
+            quick_row.add_item(confirm_btn)
+            box.add_item(quick_row)
+        # Chia page_rows (tối đa 75 người) thành 3 thanh Dropdown (mỗi thanh 25 người)
+        elif page_rows:
             sub_chunks = [page_rows[i : i + 25] for i in range(0, len(page_rows), 25)]
             for idx, chunk in enumerate(sub_chunks, start=1):
                 first_name = chunk[0]["ign"]
@@ -2103,11 +2186,12 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
                             )
                         )
 
-                if self.mode == "ntk":
-                    placeholder = f"🧶 Danh sách {idx}: Từ [{first_name[:18]}] ➔ [{last_name[:18]}] ({len(chunk)} người)"
+                if not self.search_query:
+                    prefix = "🧶" if self.mode == "ntk" else "📋"
+                    placeholder = f"{prefix} Danh sách {idx}: [{first_name[:18]}] ➔ [{last_name[:18]}] ({len(chunk)} người)"
                 else:
                     page_note = f" · Trang {self.page + 1}/{total_pages}" if total_pages > 1 else ""
-                    placeholder = f"👇 Chọn đúng tên của bạn ({len(rows)} kết quả{page_note})"
+                    placeholder = f"👇 Chọn đúng tên nhân vật ({len(rows)} kết quả{page_note})"
                 select_menu = discord.ui.Select(placeholder=placeholder[:100], options=options)
                 select_menu.callback = self.on_select_member
                 sel_row = discord.ui.ActionRow()
@@ -2116,26 +2200,24 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
         elif self.search_query:
             box.add_item(
                 discord.ui.TextDisplay(
-                    "⚠️ *Không tìm thấy nhân vật nào khớp. Hãy thử gõ ít chữ hơn hoặc bỏ dấu"
+                    "⚠️ *Không tìm thấy nhân vật nào khớp. Hãy bấm **🔍 Tìm lại** để gõ ít chữ hơn hoặc bỏ dấu"
                     + ("" if self.mode == "ntk" else ", hoặc bấm **📝 Tên chưa có trong list** nếu bạn mới vào bang")
                     + ".*"
                 )
             )
         else:
             box.add_item(
-                discord.ui.TextDisplay(
-                    "🔍 *Bấm nút **Tìm tên nhanh** bên dưới và gõ vài chữ trong tên nhân vật của bạn.*"
-                )
+                discord.ui.TextDisplay("📭 *Danh sách bang hiện chưa có nhân vật nào.*")
             )
 
-        # Hàng nút công cụ & tìm kiếm (ActionRow 4)
+        # Hàng nút công cụ & tìm kiếm (ActionRow cuối)
         ctrl_row = discord.ui.ActionRow()
         sec = discord.ButtonStyle.secondary
 
         btn_search = discord.ui.Button(
-            label="Tìm tên nhanh" if not self.search_query else f"Đang lọc: {self.search_query[:10]}",
+            label="Tìm lại" if self.search_query else "Tìm tên nhanh",
             emoji="🔍",
-            style=discord.ButtonStyle.success if self.search_query else discord.ButtonStyle.primary,
+            style=discord.ButtonStyle.primary,
         )
         btn_search.callback = self.open_search
         ctrl_row.add_item(btn_search)
@@ -2195,7 +2277,7 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
         await interaction.response.edit_message(view=self)
 
     async def open_search(self, interaction: discord.Interaction):
-        await interaction.response.send_modal(SearchNameModal(self))
+        await interaction.response.send_modal(SearchNameModal(self, is_initial=False))
 
     async def open_request_modal(self, interaction: discord.Interaction):
         await interaction.response.send_modal(RequestJoinModal(event_id=self.event_id))
@@ -2231,6 +2313,9 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
 
     async def on_select_member(self, interaction: discord.Interaction):
         selected_ign = interaction.data["values"][0]
+        await self.apply_selection(interaction, selected_ign, send_new=False)
+
+    async def apply_selection(self, interaction: discord.Interaction, selected_ign: str, send_new: bool = False):
         target = db.execute("SELECT * FROM members WHERE ign = ?", (selected_ign,)).fetchone()
         if not target:
             await interaction.response.send_message("❌ Nhân vật không còn tồn tại.", ephemeral=True)
@@ -2247,6 +2332,11 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
                     "⚠️ Bạn cần chọn nhân vật của mình trước khi gắn Nhất Tuyến Khiên!", ephemeral=True
                 )
                 return
+
+            if send_new:
+                await interaction.response.defer(ephemeral=True, thinking=True)
+            else:
+                await interaction.response.defer(thinking=False)
 
             if me["ntk_partner"]:
                 db.execute(
@@ -2268,9 +2358,11 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
                 f"✅ Đã tích dấu **Nhất Tuyến Khiên** giữa **{me['ign']}** 🧶 **{target['ign']}**!",
                 "-# Khi chia đội Bang Chiến, hệ thống sẽ ưu tiên xếp 2 bạn vào chung 1 Tổ Đội.",
             ]
-            await interaction.response.edit_message(
-                view=ProfileLayout(updated_me, header_title="🧶 Đã Chọn Tích Nhất Tuyến Khiên!", extra_notes=extra)
-            )
+            result_view = ProfileLayout(updated_me, header_title="🧶 Đã Chọn Tích Nhất Tuyến Khiên!", extra_notes=extra)
+            if send_new:
+                await interaction.followup.send(view=result_view, ephemeral=True)
+            else:
+                await interaction.edit_original_response(view=result_view)
             return
 
         # CHẾ ĐỘ 2: BÁO DANH NHÂN VẬT & CẤP ROLE VÀO BANG
@@ -2280,6 +2372,11 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
                 ephemeral=True,
             )
             return
+
+        if send_new:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+        else:
+            await interaction.response.defer(thinking=False)
 
         db.execute("UPDATE members SET discord_id = NULL WHERE discord_id = ? AND ign != ?", (self.user_id, target["ign"]))
         db.execute(
@@ -2331,9 +2428,11 @@ class InteractiveMemberPicker(discord.ui.LayoutView):
                 await refresh_message(ev)
 
         updated_row = db.execute("SELECT * FROM members WHERE ign = ?", (target["ign"],)).fetchone()
-        await interaction.response.edit_message(
-            view=ProfileLayout(updated_row, header_title="✅ Báo Danh & Nhận Role Thành Công!", extra_notes=notes)
-        )
+        result_view = ProfileLayout(updated_row, header_title="✅ Báo Danh & Nhận Role Thành Công!", extra_notes=notes)
+        if send_new:
+            await interaction.followup.send(view=result_view, ephemeral=True)
+        else:
+            await interaction.edit_original_response(view=result_view)
 
 
 # =====================================================
@@ -2399,8 +2498,8 @@ class WelcomeGuildLayout(discord.ui.LayoutView):
         if total == 0:
             await interaction.response.send_modal(RequestJoinModal())
             return
-        picker = InteractiveMemberPicker(interaction.user.id, mode="baodanh")
-        await interaction.response.send_message(view=picker, ephemeral=True)
+        picker = InteractiveMemberPicker(interaction.user.id, mode="baodanh", build_immediately=False)
+        await interaction.response.send_modal(SearchNameModal(picker, is_initial=True))
 
     async def on_guest_click(self, interaction: discord.Interaction):
         guest_role_id = get_setting("guest_role_id", "")
@@ -2696,8 +2795,8 @@ async def baodanh(
     luc_chien: app_commands.Range[int, 0] = None,
 ):
     if not ten:
-        picker = InteractiveMemberPicker(interaction.user.id, mode="baodanh")
-        await interaction.response.send_message(view=picker, ephemeral=True)
+        picker = InteractiveMemberPicker(interaction.user.id, mode="baodanh", build_immediately=False)
+        await interaction.response.send_modal(SearchNameModal(picker, is_initial=True))
         return
 
     ten = " ".join(ten.split())
@@ -2714,7 +2813,7 @@ async def baodanh(
         matches = [r for r in rows if fold(r["ign"]) == fold(ten)]
 
     if len(matches) != 1:
-        picker = InteractiveMemberPicker(interaction.user.id, mode="baodanh")
+        picker = InteractiveMemberPicker(interaction.user.id, mode="baodanh", build_immediately=False)
         picker.search_query = ten
         picker.build_ui()
         await interaction.response.send_message(view=picker, ephemeral=True)
@@ -3945,8 +4044,8 @@ async def handle_click(interaction: discord.Interaction, event_id: int, key: str
 
     # NÚT BÁO DANH TRỰC TIẾP TRÊN BẢNG BANG CHIẾN
     if key == "baodanh_ui":
-        picker = InteractiveMemberPicker(uid, mode="baodanh", event_id=event_id)
-        await interaction.response.send_message(view=picker, ephemeral=True)
+        picker = InteractiveMemberPicker(uid, mode="baodanh", event_id=event_id, build_immediately=False)
+        await interaction.response.send_modal(SearchNameModal(picker, is_initial=True))
         return
 
     # NÚT CHỌN NHẤT TUYẾN KHIÊN TRỰC TIẾP TRÊN BẢNG BANG CHIẾN
@@ -3955,11 +4054,11 @@ async def handle_click(interaction: discord.Interaction, event_id: int, key: str
             "SELECT * FROM members WHERE discord_id = ? ORDER BY power DESC LIMIT 1", (uid,)
         ).fetchone()
         if not me:
-            picker = InteractiveMemberPicker(uid, mode="baodanh", event_id=event_id)
-            await interaction.response.send_message(view=picker, ephemeral=True)
+            picker = InteractiveMemberPicker(uid, mode="baodanh", event_id=event_id, build_immediately=False)
+            await interaction.response.send_modal(SearchNameModal(picker, is_initial=True))
             return
-        ntk_picker = InteractiveMemberPicker(uid, mode="ntk", event_id=event_id)
-        await interaction.response.send_message(view=ntk_picker, ephemeral=True)
+        ntk_picker = InteractiveMemberPicker(uid, mode="ntk", event_id=event_id, build_immediately=False)
+        await interaction.response.send_modal(SearchNameModal(ntk_picker, is_initial=True))
         return
 
     if key == "list":
@@ -4042,8 +4141,8 @@ async def handle_click(interaction: discord.Interaction, event_id: int, key: str
             "SELECT * FROM members WHERE discord_id = ? ORDER BY power DESC LIMIT 1", (uid,)
         ).fetchone()
         if not row:
-            picker = InteractiveMemberPicker(uid, mode="baodanh", event_id=event_id)
-            await interaction.response.send_message(view=picker, ephemeral=True)
+            picker = InteractiveMemberPicker(uid, mode="baodanh", event_id=event_id, build_immediately=False)
+            await interaction.response.send_modal(SearchNameModal(picker, is_initial=True))
             return
         await interaction.response.send_message(
             view=ProfileLayout(row), ephemeral=True
@@ -4135,8 +4234,10 @@ async def handle_click(interaction: discord.Interaction, event_id: int, key: str
         "SELECT * FROM members WHERE discord_id = ? ORDER BY power DESC LIMIT 1", (uid,)
     ).fetchone()
     if not member:
-        picker = InteractiveMemberPicker(uid, mode="baodanh", event_id=event_id, auto_rsvp_status=key)
-        await interaction.response.send_message(view=picker, ephemeral=True)
+        picker = InteractiveMemberPicker(
+            uid, mode="baodanh", event_id=event_id, auto_rsvp_status=key, build_immediately=False
+        )
+        await interaction.response.send_modal(SearchNameModal(picker, is_initial=True))
         return
 
     if key in ("pvp", "pve"):
