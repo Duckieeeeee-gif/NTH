@@ -7,10 +7,10 @@ from datetime import datetime
 import discord
 from discord import app_commands
 
-from nth.client import bot, make_close_button
-from nth.config import VN, progress_bar
-from nth.db import db, get_setting, set_setting
-from nth.features.events import EventLayout, next_saturday_20h
+from app.client import bot, make_close_button
+from app.config import VN, progress_bar
+from app.db import db, get_setting, set_setting
+from app.features.events import EventLayout, next_saturday_20h
 
 
 async def send_sunday_dm_prompt() -> tuple[bool, str]:

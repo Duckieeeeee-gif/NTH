@@ -6,22 +6,22 @@ from datetime import datetime
 import discord
 from discord import app_commands
 
-from nth.client import bot, make_close_button, simple_layout
-from nth.config import VN, fold, now
-from nth.db import db, set_setting
-from nth.sects import SECTS, sect_badge, sect_matches_query, sect_plain_tag
-from nth.services.csv_import import build_import_result_layout, effective_pending, process_csv_import
-from nth.services.roles import (
+from app.client import bot, make_close_button, simple_layout
+from app.config import VN, fold, now
+from app.db import db, set_setting
+from app.sects import SECTS, sect_badge, sect_matches_query, sect_plain_tag
+from app.services.csv_import import build_import_result_layout, effective_pending, process_csv_import
+from app.services.roles import (
     apply_sect_change,
     ensure_sect_roles,
     get_sect_role_map,
     grant_member_role_and_nick,
     sync_all_sect_roles,
 )
-from nth.ui.demote import DemoteLayout
-from nth.ui.member_list import ListLayout
-from nth.ui.profile import ProfileLayout
-from nth.ui.welcome import WelcomeGuildLayout
+from app.ui.demote import DemoteLayout
+from app.ui.member_list import ListLayout
+from app.ui.profile import ProfileLayout
+from app.ui.welcome import WelcomeGuildLayout
 
 
 def member_choices(current: str, only_free: bool = False, owner_id: int = None):

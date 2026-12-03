@@ -6,9 +6,9 @@ from datetime import datetime
 
 import discord
 
-from nth.client import bot
-from nth.config import VN, log
-from nth.db import DBOperationalError, db, get_setting, set_setting
+from app.client import bot
+from app.config import VN, log
+from app.db import DBOperationalError, db, get_setting, set_setting
 
 
 def make_backup_file() -> discord.File:

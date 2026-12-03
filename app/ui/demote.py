@@ -1,9 +1,9 @@
 import discord
 
-from nth.client import is_guild_admin, make_close_button, resolve_guild, simple_layout
-from nth.config import fold
-from nth.db import get_setting, set_setting
-from nth.services.csv_import import effective_pending, set_pending_demotions
+from app.client import is_guild_admin, make_close_button, resolve_guild, simple_layout
+from app.config import fold
+from app.db import get_setting, set_setting
+from app.services.csv_import import effective_pending, set_pending_demotions
 
 
 class DemoteLayout(discord.ui.LayoutView):

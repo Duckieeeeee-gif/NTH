@@ -1,10 +1,10 @@
 import discord
 
-from nth.client import make_close_button
-from nth.config import fit, progress_bar, rank_badge
-from nth.db import db
-from nth.sects import get_sect, sect_badge, sect_emoji, sect_inline, sect_plain_tag
-from nth.services.discord_cache import ensure_discord_names, get_discord_names, uncached_discord_ids
+from app.client import make_close_button
+from app.config import fit, progress_bar, rank_badge
+from app.db import db
+from app.sects import get_sect, sect_badge, sect_emoji, sect_inline, sect_plain_tag
+from app.services.discord_cache import ensure_discord_names, get_discord_names, uncached_discord_ids
 
 PAGE_SIZE = 15
 SORTS = {

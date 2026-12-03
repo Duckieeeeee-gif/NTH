@@ -1,11 +1,11 @@
 import discord
 
-from nth.client import bot, make_close_button, simple_layout
-from nth.config import now
-from nth.db import db, get_setting, upsert_member, upsert_rsvp
-from nth.sects import normalize_sect, sect_badge
-from nth.services.roles import grant_member_role_and_nick, sect_options
-from nth.ui.profile import ProfileLayout
+from app.client import bot, make_close_button, simple_layout
+from app.config import now
+from app.db import db, get_setting, upsert_member, upsert_rsvp
+from app.sects import normalize_sect, sect_badge
+from app.services.roles import grant_member_role_and_nick, sect_options
+from app.ui.profile import ProfileLayout
 
 RSVP_ACTION_LABELS = {
     "yes": "Tham gia",
@@ -205,7 +205,7 @@ class AdminApprovalLayout(discord.ui.LayoutView):
 
 
 async def handle_approval_action(interaction: discord.Interaction, req_id: int, guild_id: int, approve: bool):
-    from nth.features.events import refresh_message
+    from app.features.events import refresh_message
 
     if interaction.guild and not interaction.permissions.manage_guild:
         await interaction.response.send_message("Chỉ Quản lý bang mới có quyền duyệt.", ephemeral=True)
@@ -285,7 +285,7 @@ async def _apply_ntk_selection(
     edit_message: bool = False,
 ):
     """Lưu hoặc gỡ Nhất Tuyến Khiên từ UserSelect."""
-    from nth.features.events import refresh_message
+    from app.features.events import refresh_message
 
     if not selected_users:
         old_partner = me["ntk_partner"]

@@ -1,7 +1,7 @@
 import discord
 
-from nth.client import bot, make_close_button
-from nth.config import BRAND_FOOTER
+from app.client import bot, make_close_button
+from app.config import BRAND_FOOTER
 
 HELP_SECTIONS = [
     ("member", "Thành viên", 0x2ECC71, [

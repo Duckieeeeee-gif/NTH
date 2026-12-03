@@ -3,14 +3,14 @@ import re
 
 import discord
 
-import nth.db as db_mod
-from nth.client import bot, get_main_guild, send_friendly_error, simple_layout
-from nth.config import log
-from nth.db import db, get_setting
-from nth.features.automation import send_monday_weekly_report
-from nth.features.events import EventLayout, handle_click, refresh_message
-from nth.services.csv_import import build_import_result_layout, process_csv_import
-from nth.services.roles import sync_all_sect_roles
+import app.db as db_mod
+from app.client import bot, get_main_guild, send_friendly_error, simple_layout
+from app.config import log
+from app.db import db, get_setting
+from app.features.automation import send_monday_weekly_report
+from app.features.events import EventLayout, handle_click, refresh_message
+from app.services.csv_import import build_import_result_layout, process_csv_import
+from app.services.roles import sync_all_sect_roles
 
 
 @bot.event
@@ -145,7 +145,7 @@ async def on_interaction(interaction: discord.Interaction):
     cid = (interaction.data or {}).get("custom_id", "")
     m_req = re.fullmatch(r"req_(ok|no):(\d+):(\d+)", cid)
     if m_req:
-        from nth.ui.picker import handle_approval_action
+        from app.ui.picker import handle_approval_action
 
         action, req_id, guild_id = m_req.group(1), int(m_req.group(2)), int(m_req.group(3))
         await asyncio.sleep(0.5)

@@ -6,10 +6,10 @@ import time
 
 import discord
 
-from nth.client import make_close_button
-from nth.config import fold, now
-from nth.db import db, get_setting, set_setting, upsert_member
-from nth.sects import normalize_sect
+from app.client import make_close_button
+from app.config import fold, now
+from app.db import db, get_setting, set_setting, upsert_member
+from app.sects import normalize_sect
 
 
 def get_pending_demotions() -> list:
@@ -127,7 +127,7 @@ def process_csv_import(raw_text: str, xoa_nguoi_da_roi: bool = True) -> dict:
 def build_import_result_layout(
     diff: dict, title: str = "## Nhập Danh Sách Bang Thành Công", closable: bool = False
 ) -> discord.ui.LayoutView:
-    from nth.ui.demote import DemoteLayout
+    from app.ui.demote import DemoteLayout
 
     view = discord.ui.LayoutView(timeout=300)
     box = discord.ui.Container(accent_colour=discord.Colour(0x2ECC71))

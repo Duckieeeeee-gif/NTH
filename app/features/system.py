@@ -6,11 +6,11 @@ import time
 import discord
 from discord import app_commands
 
-from nth.client import bot
-from nth.db import backend_label, db, get_setting, import_sqlite_db, set_setting
-from nth.features.events import EventLayout, refresh_message
-from nth.services.backup import make_backup_file
-from nth.ui.help_view import HelpLayout
+from app.client import bot
+from app.db import backend_label, db, get_setting, import_sqlite_db, set_setting
+from app.features.events import EventLayout, refresh_message
+from app.services.backup import make_backup_file
+from app.ui.help_view import HelpLayout
 
 
 @bot.tree.command(name="saoluu", description="(Admin) Tải ngay bản sao lưu toàn bộ dữ liệu bot (players.db)")

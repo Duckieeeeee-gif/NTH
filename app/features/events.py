@@ -6,14 +6,14 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
-from nth.client import bot, get_main_guild, make_close_button
-from nth.config import VN
-from nth.db import PRIMARY_MEMBER_SQL, db, get_setting, set_setting, upsert_rsvp
-from nth.sects import sect_badge
-from nth.services.backup import send_backup_to_admin
-from nth.services.roles import sect_roles_enabled, sync_all_sect_roles
-from nth.ui.picker import NtkPickerFallbackView, NtkSelectModal, RequestJoinModal
-from nth.ui.profile import ProfileLayout
+from app.client import bot, get_main_guild, make_close_button
+from app.config import VN
+from app.db import PRIMARY_MEMBER_SQL, db, get_setting, set_setting, upsert_rsvp
+from app.sects import sect_badge
+from app.services.backup import send_backup_to_admin
+from app.services.roles import sect_roles_enabled, sync_all_sect_roles
+from app.ui.picker import NtkPickerFallbackView, NtkSelectModal, RequestJoinModal
+from app.ui.profile import ProfileLayout
 
 ROSTER_MAX_LINES = 40
 ROSTER_PAGE_BUDGET = 2800
@@ -504,7 +504,7 @@ async def refresh_message(ev, closed: bool = False):
 
 @tasks.loop(seconds=60)
 async def event_ticker():
-    from nth.features.automation import send_monday_weekly_report, send_sunday_dm_prompt
+    from app.features.automation import send_monday_weekly_report, send_sunday_dm_prompt
 
     ts = int(time.time())
     rows = db.execute("SELECT * FROM events WHERE closed = 0 AND message_id IS NOT NULL").fetchall()

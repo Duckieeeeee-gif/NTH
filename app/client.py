@@ -3,8 +3,8 @@ import time
 import discord
 from discord import app_commands
 
-from nth.config import GUILD_ID, log
-from nth.db import db, get_setting
+from app.config import GUILD_ID, log
+from app.db import db, get_setting
 
 
 def simple_layout(
@@ -49,9 +49,9 @@ class Bot(discord.Client):
         self.tree = app_commands.CommandTree(self)
 
     async def setup_hook(self):
-        from nth.features.events import EventLayout, event_ticker
-        from nth.features.maintenance import maintenance_ticker
-        from nth.ui.welcome import WelcomeGuildLayout
+        from app.features.events import EventLayout, event_ticker
+        from app.features.maintenance import maintenance_ticker
+        from app.ui.welcome import WelcomeGuildLayout
 
         if GUILD_ID:
             guild = discord.Object(id=int(GUILD_ID))

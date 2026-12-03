@@ -3,8 +3,8 @@ import time
 
 import discord
 
-from nth.client import bot
-from nth.db import db, upsert_discord_name
+from app.client import bot
+from app.db import db, upsert_discord_name
 
 NAME_CACHE_TTL = 3 * 24 * 3600
 

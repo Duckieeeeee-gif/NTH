@@ -5,9 +5,9 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
-from nth.client import bot, is_guild_admin, make_close_button, resolve_guild
-from nth.config import VN
-from nth.db import db
+from app.client import bot, is_guild_admin, make_close_button, resolve_guild
+from app.config import VN
+from app.db import db
 
 MAINT_SEGMENTS = 12
 

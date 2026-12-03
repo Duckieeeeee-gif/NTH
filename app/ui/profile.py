@@ -2,10 +2,10 @@ import sqlite3
 
 import discord
 
-from nth.client import make_close_button
-from nth.db import db
-from nth.sects import get_sect, sect_badge
-from nth.services.roles import SectPickerView
+from app.client import make_close_button
+from app.db import db
+from app.sects import get_sect, sect_badge
+from app.services.roles import SectPickerView
 
 
 class ProfileLayout(discord.ui.LayoutView):

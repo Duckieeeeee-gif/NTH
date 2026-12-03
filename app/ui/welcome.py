@@ -1,8 +1,8 @@
 import discord
 
-from nth.db import db, get_setting
-from nth.ui.picker import RequestJoinModal
-from nth.ui.profile import ProfileLayout
+from app.db import db, get_setting
+from app.ui.picker import RequestJoinModal
+from app.ui.profile import ProfileLayout
 
 
 class WelcomeGuildLayout(discord.ui.LayoutView):

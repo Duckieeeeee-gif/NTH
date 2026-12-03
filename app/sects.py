@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from nth.config import fold
+from app.config import fold
 
 
 @dataclass(frozen=True)

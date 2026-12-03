@@ -1,6 +1,6 @@
-from nth.client import bot
-from nth.config import TOKEN
-from nth.features import (  # noqa: F401 - đăng ký lệnh và sự kiện lên bot
+from app.client import bot
+from app.config import TOKEN
+from app.features import (  # noqa: F401 - đăng ký lệnh và sự kiện lên bot
     automation,
     events,
     lifecycle,

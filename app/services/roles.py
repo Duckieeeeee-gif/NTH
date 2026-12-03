@@ -3,10 +3,10 @@ import re
 
 import discord
 
-from nth.client import get_main_guild, make_close_button
-from nth.config import fold, now
-from nth.db import db, get_setting, set_setting
-from nth.sects import SECTS, get_sect, normalize_sect, sect_badge, sect_emoji
+from app.client import get_main_guild, make_close_button
+from app.config import fold, now
+from app.db import db, get_setting, set_setting
+from app.sects import SECTS, get_sect, normalize_sect, sect_badge, sect_emoji
 
 
 def get_sect_role_map() -> dict:
@@ -166,7 +166,7 @@ class SectPickerView(discord.ui.LayoutView):
         sel = discord.ui.Select(placeholder="Chọn môn phái mới...", options=sect_options(current))
 
         async def on_pick(interaction: discord.Interaction):
-            from nth.ui.profile import ProfileLayout
+            from app.ui.profile import ProfileLayout
 
             await interaction.response.defer()
             msg = await apply_sect_change(interaction, self.ign, sel.values[0])

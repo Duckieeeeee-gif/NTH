@@ -8,9 +8,9 @@ from datetime import datetime
 import discord
 from discord import app_commands
 
-from nth.client import bot, is_guild_admin, make_close_button, resolve_guild, simple_layout
-from nth.config import VN, fold
-from nth.db import DBIntegrityError, PRIMARY_MEMBER_SQL, db
+from app.client import bot, is_guild_admin, make_close_button, resolve_guild, simple_layout
+from app.config import VN, fold
+from app.db import DBIntegrityError, PRIMARY_MEMBER_SQL, db
 
 DRAW_CATEGORIES = [
     ("buff", "Buff"),
