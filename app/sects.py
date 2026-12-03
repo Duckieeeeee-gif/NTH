@@ -21,16 +21,14 @@ class Sect:
 
 
 SECTS: tuple[Sect, ...] = (
-    Sect("Thiết Y",     "TY", "Chống chịu", 0xE67E22, "\u001b[1;33m"),
-    Sect("Tố Vấn",      "TV", "Trị liệu",   0xFF6B81, "\u001b[1;32m"),
-    Sect("Huyết Hà",    "HH", "Sát thương", 0xE74C3C, "\u001b[1;31m"),
-    Sect("Thần Tương",  "TT", "Sát thương", 0x3498DB, "\u001b[1;34m"),
-    Sect("Toái Mộng",   "TM", "Sát thương", 0x1ABC9C, "\u001b[1;36m"),
-    Sect("Cửu Linh",    "9L", "Sát thương", 0x9B59B6, "\u001b[1;35m", aliases=("cl",)),
-    Sect("Long Ngâm",   "LN", "Sát thương", 0xF1C40F, "\u001b[1;33m"),
+    Sect("Thiết Y",     "TY", "Chống chịu", 0xE67E22, "\u001b[1;33m", icon="<:TY:1557047906966577232>"),
+    Sect("Tố Vấn",      "TV", "Trị liệu",   0xFF6B81, "\u001b[1;32m", icon="<:TV:1557048964505665679>"),
+    Sect("Huyết Hà",    "HH", "Sát thương", 0xE74C3C, "\u001b[1;31m", icon="<:HH:1557048790219886783>"),
+    Sect("Thần Tương",  "TT", "Sát thương", 0x3498DB, "\u001b[1;34m", icon="<:TT:1557047555953664000>"),
+    Sect("Toái Mộng",   "TM", "Sát thương", 0x1ABC9C, "\u001b[1;36m", icon="<:TM:1557048863305769001>"),
+    Sect("Cửu Linh",    "9L", "Sát thương", 0x9B59B6, "\u001b[1;35m", icon="<:CL:1557047679924703345>", aliases=("cl",)),
+    Sect("Long Ngâm",   "LN", "Sát thương", 0xF1C40F, "\u001b[1;33m", icon="<:LN:1557048153214287995>"),
     Sect("Huyền Cơ",    "HC", "Sát thương", 0x95A5A6, "\u001b[1;37m"),
-    Sect("Triều Quang", "TQ", "Trị liệu",   0x00CEC9, "\u001b[1;36m"),
-    Sect("Thương Lan",  "TL", "Chống chịu", 0xD35400, "\u001b[1;33m"),
 )
 
 DEFAULT_SECT = Sect("?", "?", "Khác", 0x5865F2, "\u001b[0;37m")
