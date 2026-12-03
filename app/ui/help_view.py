@@ -5,6 +5,7 @@ from app.config import BRAND_FOOTER
 
 HELP_SECTIONS = [
     ("member", "Thành viên", 0x2ECC71, [
+        ("nhanvat", "Xem & sửa nhân vật của bạn (tên ingame, môn phái)"),
         ("doiphai", "Đổi môn phái, bot tự đổi role phái"),
         ("tracuu", "Xem thẻ hồ sơ nhân vật và Nhất Tuyến Khiên"),
         ("danhsach", "Danh sách bang: lọc phái, sắp xếp, xem Discord"),

@@ -84,6 +84,27 @@ async def tracuu_autocomplete(interaction: discord.Interaction, current: str):
     return [app_commands.Choice(name=format_autocomplete_label(r), value=r["ign"][:100]) for r in rows[:25]]
 
 
+async def show_my_profile(interaction: discord.Interaction, event_id: int = None):
+    """Hiện thẻ nhân vật của chính người bấm; chưa có nhân vật thì mở form xin vào bang."""
+    me = db.execute(
+        "SELECT * FROM members WHERE discord_id = ? ORDER BY ign ASC LIMIT 1", (interaction.user.id,)
+    ).fetchone()
+    if me:
+        await interaction.response.send_message(
+            view=ProfileLayout(me, header_title="Hồ Sơ Thành Viên Bang"), ephemeral=True
+        )
+        return
+    from app.ui.picker import RequestJoinModal
+
+    await interaction.response.send_modal(RequestJoinModal(event_id=event_id))
+
+
+@bot.tree.command(name="nhanvat", description="Xem và sửa thông tin nhân vật của bạn (tên ingame, môn phái)")
+@app_commands.guild_only()
+async def nhanvat(interaction: discord.Interaction):
+    await show_my_profile(interaction)
+
+
 @bot.tree.command(name="danhsach", description="Xem danh sách bang (Bảng màu ANSI / Thẻ chi tiết, lọc phái)")
 async def danhsach(interaction: discord.Interaction):
     if db.execute("SELECT COUNT(*) FROM members").fetchone()[0] == 0:

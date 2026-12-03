@@ -13,7 +13,6 @@ from app.sects import sect_badge
 from app.services.backup import send_backup_to_admin
 from app.services.roles import sect_roles_enabled, sync_all_sect_roles
 from app.ui.picker import NtkPickerFallbackView, NtkSelectModal, RequestJoinModal
-from app.ui.profile import ProfileLayout
 
 ROSTER_MAX_LINES = 40
 ROSTER_PAGE_BUDGET = 2800
@@ -244,15 +243,9 @@ async def handle_click(interaction: discord.Interaction, event_id: int, key: str
     uid = interaction.user.id
 
     if key == "baodanh_ui":
-        me = db.execute(
-            "SELECT * FROM members WHERE discord_id = ? ORDER BY ign ASC LIMIT 1", (uid,)
-        ).fetchone()
-        if me:
-            await interaction.response.send_message(
-                view=ProfileLayout(me, header_title="Hồ Sơ Thành Viên Bang"), ephemeral=True
-            )
-            return
-        await interaction.response.send_modal(RequestJoinModal(event_id=event_id))
+        from app.features.members import show_my_profile
+
+        await show_my_profile(interaction, event_id=event_id)
         return
 
     if key == "ntk_ui":
@@ -481,6 +474,7 @@ class EventLayout(discord.ui.LayoutView):
         box.add_item(discord.ui.Separator())
 
         row = discord.ui.ActionRow()
+        row.add_item(make_button(event_id, "baodanh_ui", "Xem thông tin", discord.ButtonStyle.success))
         row.add_item(make_button(event_id, "list", "Danh sách quân số", discord.ButtonStyle.primary))
         row.add_item(make_button(event_id, "ping", "Tag nhắc nhở", discord.ButtonStyle.secondary))
         box.add_item(row)
