@@ -9,7 +9,7 @@ from app.config import log
 from app.db import db, get_setting
 from app.features.automation import send_monday_weekly_report
 from app.features.events import EventLayout, handle_click, refresh_message
-from app.services.csv_import import build_import_result_layout, process_csv_import
+from app.services.csv_import import auto_demote_left_members, build_import_result_layout, process_csv_import
 from app.services.roles import sync_all_sect_roles
 
 
@@ -118,6 +118,7 @@ async def on_message(message: discord.Message):
     raw = (await att.read()).decode("utf-8-sig", errors="replace")
     diff = process_csv_import(raw, xoa_nguoi_da_roi=True)
     await sync_all_sect_roles(get_main_guild())
+    diff["auto_note"] = await auto_demote_left_members(get_main_guild())
 
     view = build_import_result_layout(diff, title="## Đã Nhận File CSV Tuần Mới Qua DM")
     btn_publish_now = discord.ui.Button(label="Đăng Báo Cáo Đầu Tuần Ngay", style=discord.ButtonStyle.primary)

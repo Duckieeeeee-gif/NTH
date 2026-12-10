@@ -1,5 +1,6 @@
 import csv
 import io
+import os
 import sqlite3
 from datetime import datetime
 
@@ -10,7 +11,12 @@ from app.client import bot, make_close_button, simple_layout
 from app.config import VN, fold, now
 from app.db import db, set_setting
 from app.sects import SECTS, sect_badge, sect_matches_query, sect_plain_tag
-from app.services.csv_import import build_import_result_layout, effective_pending, process_csv_import
+from app.services.csv_import import (
+    auto_demote_left_members,
+    build_import_result_layout,
+    effective_pending,
+    process_csv_import,
+)
 from app.services.roles import (
     apply_sect_change,
     ensure_sect_roles,
@@ -117,7 +123,7 @@ async def danhsach(interaction: discord.Interaction):
 
 @bot.tree.command(name="nhap", description="(Admin) Nhập hoặc cập nhật danh sách bang từ file CSV")
 @app_commands.describe(
-    file="File CSV gồm các cột: ten, mon_phai (vẫn hỗ trợ file cũ có cột lực chiến)",
+    file="CSV: ten, mon_phai, ngay_vao_bang (số ngày trong bang, để tự nhận người đổi tên)",
     xoa_nguoi_da_roi="Bật = Xóa những người không còn trong file CSV (đã rời bang)",
 )
 @app_commands.default_permissions(manage_guild=True)
@@ -134,6 +140,7 @@ async def nhap(
     raw = (await file.read()).decode("utf-8-sig", errors="replace")
     diff = process_csv_import(raw, xoa_nguoi_da_roi=xoa_nguoi_da_roi)
     await sync_all_sect_roles(interaction.guild)
+    diff["auto_note"] = await auto_demote_left_members(interaction.guild)
     view = build_import_result_layout(diff, closable=True)
     await interaction.followup.send(view=view, ephemeral=True)
 
@@ -240,6 +247,14 @@ async def tao_role_phai(interaction: discord.Interaction):
     created, existing, failed = await ensure_sect_roles(interaction.guild)
     res = await sync_all_sect_roles(interaction.guild)
     mapping = get_sect_role_map()
+    icon_done = []
+    if "ROLE_ICONS" in interaction.guild.features:
+        for s in SECTS:
+            role = interaction.guild.get_role(int(mapping[s.name])) if mapping.get(s.name) else None
+            data = bundled_sect_icon(s.name)
+            if role and data and not role.display_icon:
+                if (await apply_sect_icon(interaction.guild, s.name, data)).startswith("Đã gắn"):
+                    icon_done.append(s.name)
     lines = ["## Role Môn Phái"]
     lines.append(" ".join(f"<@&{mapping[s.name]}>" for s in SECTS if mapping.get(s.name)))
     if created:
@@ -248,6 +263,8 @@ async def tao_role_phai(interaction: discord.Interaction):
         lines.append(f"**Dùng role có sẵn:** {', '.join(existing)}")
     if failed:
         lines.append(f"**Không tạo được:** {', '.join(failed)} (Bot cần quyền *Manage Roles*)")
+    if icon_done:
+        lines.append(f"**Đã gắn icon:** {', '.join(icon_done)}")
     lines.append(
         f"**Đồng bộ thành viên:** đổi role `{res['ok']}` · đã đúng `{res['same']}` · "
         f"lỗi `{res['fail']}` · không còn trong server `{res['skip']}`"
@@ -332,3 +349,71 @@ async def bang_chaomung(
         await msg.add_reaction("🥷")
     except discord.HTTPException:
         pass
+
+
+# =====================================================
+#   TỰ ĐỘNG HẠ QUYỀN · ICON ROLE MÔN PHÁI
+# =====================================================
+@bot.tree.command(name="tu_dong_ha_quyen", description="(Admin) Bật/tắt tự động hạ quyền người rời bang khi nhập danh sách")
+@app_commands.describe(bat="Bật = nhập danh sách xong bot tự gỡ role bang & cấp Kẻ lạ mặt cho người rời bang")
+@app_commands.default_permissions(manage_guild=True)
+async def tu_dong_ha_quyen(interaction: discord.Interaction, bat: bool):
+    set_setting("auto_demote", "1" if bat else "0")
+    await interaction.response.send_message(
+        "Đã **bật** tự động hạ quyền người rời bang." if bat
+        else "Đã **tắt**. Người rời bang sẽ chờ bạn xác nhận ở `/xu_ly_roi_bang`.",
+        ephemeral=True,
+    )
+
+
+def _icon_file_name(sect_name: str) -> str:
+    # 'Huyền Cơ' -> 'HuyenCo' (cùng kiểu tên với assets/emojis)
+    return "".join(w.capitalize() for w in fold(sect_name).split())
+
+
+def bundled_sect_icon(sect_name: str):
+    """Ưu tiên assets/role_icons/<Ten>.png, không có thì dùng assets/emojis/<Ten>.png."""
+    for folder in ("assets/role_icons", "assets/emojis"):
+        path = os.path.join(folder, f"{_icon_file_name(sect_name)}.png")
+        if os.path.isfile(path):
+            with open(path, "rb") as f:
+                return f.read()
+    return None
+
+
+async def apply_sect_icon(guild: discord.Guild, sect_name: str, data: bytes) -> str:
+    if "ROLE_ICONS" not in guild.features:
+        return "Server chưa đạt **Boost cấp 2** nên Discord chưa cho gắn icon vào role."
+    mapping = get_sect_role_map()
+    role = guild.get_role(int(mapping[sect_name])) if mapping.get(sect_name) else None
+    if not role:
+        return f"Chưa có role **{sect_name}**. Chạy `/tao_role_phai` trước."
+    if len(data) > 256 * 1024:
+        return "Ảnh quá lớn (tối đa 256KB). Hãy dùng ảnh khoảng 128×128."
+    try:
+        await role.edit(display_icon=data, reason="Cập nhật icon role môn phái")
+    except discord.HTTPException as e:
+        return f"Discord từ chối icon ({e.text or 'lỗi'}). Kiểm tra quyền *Manage Roles* và vị trí role của Bot."
+    return f"Đã gắn icon cho role <@&{role.id}>."
+
+
+@bot.tree.command(name="icon_role_phai", description="(Admin) Gắn icon cho role môn phái (ảnh đính kèm hoặc ảnh có sẵn của bot)")
+@app_commands.describe(mon_phai="Môn phái cần gắn icon", anh="Ảnh PNG/JPG (bỏ trống = dùng ảnh có sẵn trong assets)")
+@app_commands.choices(mon_phai=[app_commands.Choice(name=s.name, value=s.name) for s in SECTS][:25])
+@app_commands.default_permissions(manage_guild=True)
+@app_commands.guild_only()
+async def icon_role_phai(
+    interaction: discord.Interaction, mon_phai: app_commands.Choice[str], anh: discord.Attachment = None
+):
+    await interaction.response.defer(ephemeral=True)
+    if anh:
+        if not (anh.content_type or "").startswith("image/"):
+            await interaction.followup.send("File đính kèm không phải ảnh.", ephemeral=True)
+            return
+        data = await anh.read()
+    else:
+        data = bundled_sect_icon(mon_phai.value)
+        if not data:
+            await interaction.followup.send("Bot không có ảnh sẵn cho phái này, hãy đính kèm ảnh vào ô `anh`.", ephemeral=True)
+            return
+    await interaction.followup.send(await apply_sect_icon(interaction.guild, mon_phai.value, data), ephemeral=True)

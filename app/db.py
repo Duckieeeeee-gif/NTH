@@ -499,6 +499,7 @@ def _init_db():
             "ALTER TABLE rsvp ADD COLUMN mode VARCHAR(32) NOT NULL DEFAULT ''",
             "ALTER TABLE pending_requests ADD COLUMN event_id INT NULL",
             "ALTER TABLE pending_requests ADD COLUMN auto_rsvp_status VARCHAR(32) NOT NULL DEFAULT ''",
+            "ALTER TABLE members ADD COLUMN join_day VARCHAR(10) NULL",
             "CREATE INDEX idx_members_discord ON members(discord_id)",
             "CREATE INDEX idx_rsvp_event ON rsvp(event_id, status)",
             "CREATE UNIQUE INDEX idx_lottery_event ON lottery_draws(event_id)",
@@ -576,6 +577,7 @@ def _init_db():
             "ALTER TABLE rsvp ADD COLUMN mode TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE pending_requests ADD COLUMN event_id INTEGER",
             "ALTER TABLE pending_requests ADD COLUMN auto_rsvp_status TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE members ADD COLUMN join_day TEXT",
             "CREATE INDEX IF NOT EXISTS idx_members_discord ON members(discord_id)",
             "CREATE INDEX IF NOT EXISTS idx_rsvp_event ON rsvp(event_id, status)",
         ):

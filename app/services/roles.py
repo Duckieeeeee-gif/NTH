@@ -213,6 +213,15 @@ async def grant_member_role_and_nick(guild: discord.Guild, user_id: int, ign: st
             except discord.HTTPException:
                 notes.append(f"Chưa cấp được role <@&{role.id}> (Hãy kéo Role của Bot lên cao hơn)")
 
+    stranger_role_id = get_setting("stranger_role_id", "")
+    if stranger_role_id:
+        s_role = guild.get_role(int(stranger_role_id))
+        if s_role and s_role in member.roles:
+            try:
+                await member.remove_roles(s_role, reason="Quay lại / được gán nhân vật trong bang")
+            except discord.HTTPException:
+                pass
+
     if guest_role_id:
         g_role = guild.get_role(int(guest_role_id))
         if g_role and g_role in member.roles:

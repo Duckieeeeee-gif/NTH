@@ -23,7 +23,9 @@ HELP_SECTIONS = [
         ("gan_nhanvat", "Gán nhân vật cho một tài khoản Discord"),
         ("xoa", "Xóa một nhân vật khỏi danh sách"),
         ("xu_ly_roi_bang", "Hạ quyền người đã rời bang (role Kẻ lạ mặt)"),
-        ("tao_role_phai", "Tạo & đồng bộ role môn phái"),
+        ("tao_role_phai", "Tạo & đồng bộ role môn phái (tự gắn icon nếu server đủ boost)"),
+        ("icon_role_phai", "Gắn icon cho role môn phái"),
+        ("tu_dong_ha_quyen", "Bật/tắt tự hạ quyền người rời bang khi nhập danh sách"),
         ("bang_chaomung", "Đăng bảng chào mừng nhận role"),
     ]),
     ("system", "Hệ thống", 0x9B59B6, [
